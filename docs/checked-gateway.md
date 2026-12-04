@@ -22,7 +22,36 @@ npm run dev
 
 Each build reads the generated source inventory and includes its WSDL/XSD snapshots, operation capsules and OpenAPI as data modules. The Worker reads those bytes from `/bundle` and checks their ownership and digests. The Node generator compiles the JSON validators ahead of time. The scaffold pins the Wrangler compatibility date and the Axios Node adapter used by the checked SOAP transport.
 
-The host accepts buffered JSON requests of up to 1 MiB. Configure local listening through Wrangler. The optional Fastify test scaffold requires the Fastify target. The packed-package qualification exercises local SOAP 1.1 over HTTP with a WSDL import, an XSD import, multiple operations and typed faults. Cloud deployment, private upstream connectivity and credential configuration require validation for the intended service.
+The host accepts buffered REST JSON requests of up to 1 MiB. Configure local listening through Wrangler. The optional Fastify test scaffold requires the Fastify target.
+
+### Packed-package comparison with Fastify
+
+`npm run verify:workers` installs the tarball outside the checkout and calls both generated hosts over loopback. A separate SOAP origin checks the requests. The SOAP 1.1 fixture exercises WSDL and XSD imports, three operations and declared faults. The SOAP 1.2 fixture checks the envelope, action media parameter and declared header on the wire.
+
+| Scenario | Checked Fastify | Checked Worker in local workerd |
+| --- | --- | --- |
+| SOAP 1.2 success or SOAP fault over HTTP or trusted HTTPS | JSON `200` or fault `502` | Same body, status and selected upstream status |
+| One-way HTTP `202` acknowledgement | Empty body maps to empty `202`, nonempty body to protocol `502` | Same |
+| Untrusted private HTTPS certificate | Checked JSON transport `502` | Plain-text `500` from local workerd |
+| Required SOAP header and bearer credential over HTTPS | Configured host sends both and returns `200` | Stock entry returns `400` before dispatch |
+
+The TLS comparison adds the fixture certificate to Fastify's CA configuration and to a local workerd network service. Both reject the same certificate when that trust is omitted. Production private CA connectivity and mutual TLS need separate qualification.
+
+The generated Worker entry reads `SOAP_ENDPOINT`. For the secured operation, a test entry explicitly supplies the checked route's bearer profile and declared header value from Worker bindings. The origin receives both and returns success. With the wrong bearer the origin returns `401`, which the route maps to `502`.
+
+### Streaming and isolate memory
+
+Both checked targets reject `--stream-config` and buffer the upstream response for SOAP admission. The checked path may hold response bytes, decoded XML, mapped values and serialized JSON during one request. The 1 MiB REST input limit does not bound those allocations.
+
+An experimental Worker entry reuses the packed legacy SOAP 1.1 streaming client, record mapper and encoders. With identity encoding, both it and the generated legacy Fastify route deliver a complete record as NDJSON or a JSON array while the origin waits to send the next one. This probe uses a flat record schema. Checked streaming would need incremental SOAP validation and an explicit contract for errors after the first response byte.
+
+On the compressible JSON-array fixture, requesting gzip preserves the final data. Fastify serves identity and flushes the first record. Local workerd serves gzip and the first complete record arrives only after the two-second origin gate opens. When the client disconnects during NDJSON, Fastify closes the upstream connection before the second record. The local Worker adapter leaves it open through the five-second observation window.
+
+If the SOAP origin resets its connection after the first JSON-array record reaches the caller, both hosts have already sent HTTP `200`. The client receives an incomplete array and must handle a failed body read or an early end of stream.
+
+The large NDJSON probe validates 2,112 records of 64 KiB of field data each and discards them as it reads them. One run on workerd `2026-12-01` transferred 138,501,886 SOAP bytes. Across 11 inspector samples, used JavaScript heap went from a 5.83 MiB baseline to a sampled maximum of 30.18 MiB, and backing storage reached 6.23 MiB.
+
+These samples cover one active stream and can miss peaks between observations or memory outside the JavaScript engine. Size for the largest individual record, parser and encoder queues, and simultaneous requests. Cloudflare documents 128 MB shared by all requests in an isolate and no enforced response-body size limit. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/#memory) and [Streams API](https://developers.cloudflare.com/workers/runtime-apis/streams/)
 
 ## Component service generation
 

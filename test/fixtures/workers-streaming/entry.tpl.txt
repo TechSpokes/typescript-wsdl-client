@@ -1,0 +1,24 @@
+import {Rows} from './stream-client/client.js';
+import {toJsonArray, toNdjson} from './stream-gateway/runtime.js';
+
+// The test adapter selects the representation. Both formats use the generated client's record mapper.
+export default {
+  async fetch(request: Request, env: {SOAP_ENDPOINT: string}): Promise<Response> {
+    const client = new Rows({source: '/bundle/rows.wsdl'});
+    (await client.soapClient()).setEndpoint(env.SOAP_ENDPOINT);
+    const input = await request.json() as {limit: number};
+    const {records} = await client.Read(input, {signal: request.signal});
+    const array = new URL(request.url).pathname === '/json-array';
+    const frames = (array ? toJsonArray(records) : toNdjson(records))[Symbol.asyncIterator]();
+    const encoder = new TextEncoder();
+    const bytes = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const {done, value} = await frames.next();
+        if (done) controller.close();
+        else controller.enqueue(typeof value === 'string' ? encoder.encode(value) : value as Uint8Array);
+      },
+      async cancel() {await frames.return?.();},
+    }, {highWaterMark: 0});
+    return new Response(bytes, {headers: {'content-type': array ? 'application/json' : 'application/x-ndjson'}});
+  },
+};

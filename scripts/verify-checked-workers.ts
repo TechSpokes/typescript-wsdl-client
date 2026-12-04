@@ -8,6 +8,9 @@ import path from 'node:path';
 import {text} from 'node:stream/consumers';
 import {pathToFileURL} from 'node:url';
 import {SaxesParser} from 'saxes';
+import {compareSoap12} from './lib/packed-workers-soap12.js';
+import {compareStreaming} from './lib/packed-workers-streaming.js';
+import {startPackedWorker} from './lib/packed-workerd.js';
 import {runOwnedNode} from '../test/helpers/ownedNodeProcess.js';
 
 const root = process.cwd();
@@ -25,7 +28,6 @@ const run = (args: string[], cwd: string) => runOwnedNode(args, {cwd, env, timeo
 const operations = ['GetForecast', 'GetOutlook', 'GetHistory'];
 const soap = 'http://schemas.xmlsoap.org/soap/envelope/', forecast = 'urn:checked:forecast';
 const fastify = path.join(consumer, 'fastify'), worker = path.join(consumer, 'worker');
-const json = async (file: string): Promise<unknown> => JSON.parse(await readFile(file, 'utf8')) as unknown;
 
 async function buildConsumers() {
   const packed = await run([npmCli!, 'pack', '--json', '--ignore-scripts', '--pack-destination', archive], root);
@@ -69,6 +71,7 @@ async function buildConsumers() {
   await run([npmCli!, 'run', 'typecheck'], worker);
   const built = await run([npmCli!, 'run', 'build'], worker);
   console.log(built.stdout.split(/\r?\n/).filter(line => /Total Upload/.test(line)).join('\n'));
+  return {root, consumer, cli, tarball, npmCli: npmCli!, run};
 }
 
 function elements(xml: string): string[] {
@@ -83,11 +86,6 @@ function elements(xml: string): string[] {
 async function compareHosts() {
   const bundle = path.join(worker, 'dist');
   const fromWorker = createRequire(path.join(worker, 'package.json'));
-  const {Miniflare, convertV4MiniflareOptions} = fromWorker('miniflare') as {
-    Miniflare: new (options: unknown) => {ready: Promise<URL>; dispose(): Promise<void>};
-    convertV4MiniflareOptions(options: object): unknown;
-  };
-  const config = await json(path.join(worker, '.checked-wrangler.json')) as {compatibility_date: string};
   const expectedFiles = ['client/source-resources.json', 'openapi.json',
     ...['forecast-service.wsdl', 'forecast-operations.wsdl', 'import-forecast-types.xsd'].map(name => 'client/source/files/' + name),
     ...operations.map((_, i) => 'client/operations/' + i + '/contract.json')];
@@ -120,16 +118,14 @@ async function compareHosts() {
   assert(address && typeof address !== 'string');
   const endpoint = 'http://127.0.0.1:' + address.port + '/forecast';
   let app: import('fastify').FastifyInstance | undefined;
-  let runtime: InstanceType<typeof Miniflare> | undefined;
+  let runtime: Awaited<ReturnType<typeof startPackedWorker>> | undefined;
   try {
     const {buildServer} = await import(pathToFileURL(path.join(fastify, 'dist/server.js')).href) as {
       buildServer(options: {endpoint: string}): Promise<import('fastify').FastifyInstance>;
     };
     app = await buildServer({endpoint});
     const nodeUrl = await app.listen({host: '127.0.0.1', port: 0});
-    runtime = new Miniflare(convertV4MiniflareOptions({compatibilityDate: config.compatibility_date, cf: false, host: '127.0.0.1', port: 0,
-      modulesRoot: bundle, bindings: {SOAP_ENDPOINT: endpoint}, modules: [{type: 'ESModule', path: path.join(bundle, 'worker.js')},
-        ...expectedFiles.map(file => ({type: 'Data', path: path.join(bundle, file)}))]}));
+    runtime = await startPackedWorker(worker, endpoint);
     const hosts = [nodeUrl, await runtime.ready];
     const request = async (base: URL | string, route: string, input?: unknown) => {
       const response = await fetch(new URL(route, base), {signal: AbortSignal.timeout(15_000),
@@ -175,8 +171,10 @@ async function compareHosts() {
 }
 
 try {
-  await buildConsumers();
+  const trial = await buildConsumers();
   await compareHosts();
+  await compareSoap12(trial);
+  await compareStreaming(trial);
   assert.equal(path.dirname(consumer), temporary);
   assert.equal(path.dirname(archive), archiveRoot);
   await rm(consumer, {recursive: true, maxRetries: 5, retryDelay: 100});

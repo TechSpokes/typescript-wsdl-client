@@ -32,7 +32,7 @@ Run `npm ci` in a clone on Node 24 or newer. Choose a focused command while edit
 | `npm run smoke:pipeline` | Source CLI generation and TypeScript compilation of the Weather app |
 | `npm run ci` | Full delivery gate |
 | `npm run ci:platform` | Platform controls, audited reference and representative installed legacy and checked consumers |
-| `npm run verify:workers` | Install the local npm tarball, build both checked gateway targets and compare real SOAP success and fault responses in Fastify and workerd |
+| `npm run verify:workers` | Compare packed Fastify and workerd gateways for imports, TLS, SOAP 1.1/1.2, faults, one-way calls and credentials, then probe legacy streaming and isolate memory |
 | `npm run ci:platform:full` | Complete installed compatibility suite on the current OS and Node version |
 | `npm run test:reference:full` | Explicit independent reference evidence, retained under `tmp/conformance/reference/` |
 

@@ -1,0 +1,22 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {selection} from './client/client.js';
+import {createRoutes} from './gateway/plugin.js';
+
+// Consumer adapter for the single, self-contained test WSDL. The checked runtime still qualifies its physical source.
+const root = '/bundle/client';
+const {runtime} = JSON.parse(fs.readFileSync(path.join(root, 'source-resources.json'), 'utf8')) as {
+  runtime: {localSource: string; capsuleFiles: Record<string, string>};
+};
+const routes = createRoutes(Object.fromEntries(Object.entries(runtime.capsuleFiles).map(([name, file]) => [name, fs.readFileSync(path.join(root, file))])));
+const {service, port} = JSON.parse(selection) as {service: {namespace: string; local: string}; port: string};
+const header = '["input","urn:workers:exchange","SecuredInput","session",null]';
+export default {
+  async fetch(request: Request, env: {SOAP_ENDPOINT: string; TRIAL_SESSION: string}) {
+    const route = routes.get(new URL(request.url).pathname);
+    if (!route) return new Response(null, {status: 404});
+    return route(await request.json(), {localSource: path.join(root, runtime.localSource), fileRoots: [root], sourceResources: [], sourceOrigins: [],
+      soap: {service, port, endpoint: env.SOAP_ENDPOINT, allowEndpoint: url => url.href === env.SOAP_ENDPOINT, signal: request.signal,
+        upstream: {profile: 'bearer', tokenEnv: 'TRIAL_BEARER'}, headerValues: {[header]: env.TRIAL_SESSION}}});
+  },
+};
