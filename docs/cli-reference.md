@@ -121,7 +121,8 @@ The catalog is auto-placed alongside the first available output directory: `{cli
 |------|-------------|
 | `--client-dir` | Generate TypeScript client in this directory |
 | `--openapi-file` | Generate OpenAPI spec at this path |
-| `--gateway-dir` | Generate Fastify gateway in this directory |
+| `--gateway-dir` | Generate gateway modules in this directory |
+| `--gateway-target` | Select `fastify` (default) or `cloudflare-workers` for checked generation. Also accepted by `gateway` and `app`. |
 | `--clean` | Remove existing client output directory contents before generation |
 
 ### Client Flags

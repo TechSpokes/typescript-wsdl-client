@@ -1,0 +1,36 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+
+const root = import.meta.dirname;
+const recordPath = path.resolve(root, __SOURCE_RECORD__);
+const client = fs.realpathSync(path.dirname(recordPath));
+const manifest = JSON.parse(fs.readFileSync(recordPath, 'utf8')) as {
+  version: string; resources: {file: string; digest: string}[]; runtime: {capsuleFiles: Record<string, string>};
+};
+if (manifest.version !== 'checked-source-resources-v2') throw new Error('Regenerate checked source resources');
+const modules = new Set<string>();
+function include(file: string, owner: string): void {
+  const relative = path.relative(owner, fs.realpathSync(file)).split(path.sep).join('/');
+  if (!relative || relative.startsWith('../') || relative === '..' || path.isAbsolute(relative))
+    throw new Error('Worker data module escapes its owner');
+  const name = path.relative(root, file).split(path.sep).join('/');
+  if (/[[\]{}()*?!\\]/.test(name)) throw new Error('Worker data module paths must be literal Wrangler globs: ' + name);
+  modules.add(name);
+}
+include(recordPath, root);
+include(path.resolve(root, __OPENAPI_FILE__), root);
+for (const {file, digest} of manifest.resources) {
+  if (path.posix.normalize(file) !== file || file.includes('\\\\') || !/^source\/(files|metadata)\//.test(file)) throw new Error('Expected generated source snapshot');
+  const snapshot = path.resolve(client, file);
+  include(snapshot, path.join(client, 'source', file.split('/')[1]!));
+  if (createHash('sha256').update(fs.readFileSync(snapshot)).digest('hex') !== digest) throw new Error('Stale checked source snapshot');
+}
+for (const file of Object.values(manifest.runtime.capsuleFiles)) {
+  if (!/^operations\/\d+\/contract\.json$/.test(file)) throw new Error('Expected generated operation capsule');
+  include(path.resolve(client, file), client);
+}
+const settings = JSON.parse(fs.readFileSync(path.join(root, 'worker-settings.json'), 'utf8')) as Record<string, unknown>;
+// Limit additional-module discovery to the installed inventory, including after regeneration.
+const rules = [{type: 'Data', globs: [...modules].sort(), fallthrough: false}, {type: 'Text', globs: [], fallthrough: false}, {type: 'CompiledWasm', globs: [], fallthrough: false}];
+fs.writeFileSync(path.join(root, '.checked-wrangler.json'), JSON.stringify({...settings, find_additional_modules: true, rules}, null, 2));

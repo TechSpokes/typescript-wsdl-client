@@ -10,7 +10,10 @@ import {writeGeneratedSource} from '../generation/writeGeneratedSource.js';
 import {loadRuntimeTemplate} from '../util/runtimeSource.js';
 import type {DirectOperationSelector} from '../compiler/directOperation.js';
 
+import type {GatewayTarget} from '../gateway/checkedWorker.js';
+
 export interface GenerateCheckedAppOptions {
+  readonly target?: GatewayTarget;
   readonly clientDir: string;
   readonly gatewayDir: string;
   readonly openapiFile: string;
@@ -56,6 +59,7 @@ export async function generateCheckedApp(options: GenerateCheckedAppOptions): Pr
   const capsuleFiles = Object.fromEntries(Object.entries(component.capsules).map(([name, file]) => [name, checkedModulePath(root, file)]));
   const branched = !!component.branchSources?.length;
   const substitutions: Record<string, string> = {
+    CLIENT_IMPORT: JSON.stringify(clientImport), GATEWAY_IMPORT: JSON.stringify(gatewayImport),
     HOST_IMPORTS: [
       ...(dynamicGateway ? [] : [`import gateway, {expectedOpenApiJson} from ${JSON.stringify(gatewayImport)};`]),
       dynamicClient ? `import type {Options} from ${JSON.stringify(clientImport)};`
@@ -75,8 +79,43 @@ export async function generateCheckedApp(options: GenerateCheckedAppOptions): Pr
     BRANCH_EXPLICIT: branched ? '\n    ...(supplied.branchSources ? {branchSources: supplied.branchSources.map(record => ({...record, source: path.resolve(base, record.source)}))} : {}),' : '',
   };
   // @constraints Filesystem names can contain marker text and replacement syntax.
-  const server = loadRuntimeTemplate('checkedGatewayHost.tpl.txt').replace(/__([A-Z]+(?:_[A-Z]+)*)__/g,
-    (marker, key: string) => substitutions[key] ?? marker);
+  const render = (template: string) => loadRuntimeTemplate(template)
+    .replace('__GENERATED_SOURCES__', () => loadRuntimeTemplate('checkedGatewaySources.tpl.txt').trimEnd())
+    .replace(/__([A-Z]+(?:_[A-Z]+)*)__/g, (marker, key: string) => substitutions[key] ?? marker);
+  if (options.target === 'cloudflare-workers') {
+    const manifest = {
+      name: 'checked-worker-gateway', version: '0.0.0', private: true, type: 'module', engines: {node: '>=24.0.0'},
+      scripts: {
+        config: 'node build-worker-config.ts',
+        typecheck: 'npm run config && wrangler types --config .checked-wrangler.json && tsc --noEmit',
+        build: 'npm run config && wrangler deploy --dry-run --config .checked-wrangler.json --outdir dist',
+        dev: 'npm run config && wrangler dev --config .checked-wrangler.json',
+        deploy: 'npm run config && wrangler deploy --config .checked-wrangler.json',
+      },
+      dependencies: {'@techspokes/typescript-wsdl-client': `^${ownPackage.version}`, axios: '^1.20.0', ajv: '^8.20.0'},
+      devDependencies: {'@types/node': '^26.6.6', typescript: '^6.0.3', wrangler: '4.171.0'},
+    };
+    const settings = {name: 'checked-soap-gateway', main: 'worker.ts', compatibility_date: '2026-12-01',
+      alias: {axios: './node_modules/axios/dist/node/axios.cjs'}};
+    const config = {compilerOptions: {strict: true, target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler',
+      lib: ['ES2022'], types: ['node'], skipLibCheck: true, noEmit: true}, include: ['worker.ts', 'worker-configuration.d.ts', 'build-worker-config.ts']};
+    const json = (value: object) => JSON.stringify(value, null, 2) + '\n';
+    fs.mkdirSync(root, {recursive: true});
+    const files: Record<string, string> = {'worker.ts': render('checkedWorkerHost.tpl.txt'), 'build-worker-config.ts': render('checkedWorkerConfig.tpl.txt'),
+      'package.json': json(manifest), 'tsconfig.json': json(config), 'worker-settings.json': json(settings),
+      '.gitignore': 'node_modules/\ndist/\n.wrangler/\n.checked-wrangler.json\nworker-configuration.d.ts\n.dev.vars*\n',
+      'README.md': '# Checked Workers gateway\n\nRun `npm install`, `npm run typecheck`, then `npm run dev`. Use `npm run build` for a local dry run.\n\n'
+        + 'Edit worker-settings.json for Wrangler settings. The optional SOAP_ENDPOINT binding overrides the selected WSDL address. '
+        + 'Run npm scripts to rebuild the data module list from the current checked source manifest. GET /openapi.json lists every generated POST route.\n'};
+    for (const [name, body] of Object.entries(files)) {
+      const file = path.join(root, name);
+      if (!options.force && fs.existsSync(file)) continue;
+      if (name.endsWith('.ts')) writeGeneratedSource(file, body, 'app');
+      else fs.writeFileSync(file, body, 'utf8');
+    }
+    return;
+  }
+  const server = render('checkedGatewayHost.tpl.txt');
   const manifest = {
     name: 'checked-component-gateway', version: '0.0.0', private: true, type: 'module',
     engines: {node: '>=24.0.0'},

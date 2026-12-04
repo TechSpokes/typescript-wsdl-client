@@ -19,7 +19,10 @@ import {documentationComment, sourceDocumentation} from '../generation/sourceDoc
 import {WSDL_NAMESPACE} from '../loader/orderedSyntax.js';
 import {checkedModuleLoad, checkedModulePath, hasModuleUrlDelimiters} from '../generation/checkedModulePath.js';
 
+import {workerValidators, type GatewayTarget} from './checkedWorker.js';
+
 interface CheckedGatewayOptions {
+  readonly target?: GatewayTarget;
   readonly httpResponseHeaders?: readonly string[];
   readonly httpResponseHeaderNames?: Readonly<Record<string, string>>;
   readonly httpResponseStatusHeaderName?: string;
@@ -172,8 +175,62 @@ async function generateGatewayFromReconstruction(expected: ReconstructedComponen
   const clientImport = checkedModulePath(options.gatewayDir, path.join(options.clientDir, 'client.js'));
   const dynamicClient = hasModuleUrlDelimiters(clientImport);
   const literal = (value: unknown): string => JSON.stringify(value).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  const mapping = `${selection === undefined ? '' : `      if (result.http) {
+        setHeader(${literal(publication.status)}, String(result.http.status));
+        for (const [name, destination] of ${literal(selection.map(name => [name, publication.headers[name]!]))} as ReadonlyArray<readonly [string, string]>) {
+          const values = result.http.headers[name];
+          if (values) setHeader(destination, values.join(', '));
+        }
+      }
+`}      ${oneWay ? `if (result.kind === 'soap-acknowledgement') return send(202);` : `if (result.kind === 'soap-response') {
+        if (!validateResponse(result.value)) return send(502, {kind: 'value-invalid', rule: 'http-response-shape'});
+        return sendJson(200, result.value);
+      }`}
+      if (result.kind === 'soap-header-fault') return send(502, {kind: 'soap-header-fault', rule: 'upstream declared SOAP header fault'});
+      if (result.kind === 'soap-fault') {
+        ${soap12 ? `const fault = {version: result.fault.version, code: result.fault.code, string: result.fault.string,
+          subcodes: result.fault.subcodes, reasons: result.fault.reasons,
+          ...(result.fault.name === undefined ? {} : {name: result.fault.name}),
+          ...(result.fault.node === undefined ? {} : {node: result.fault.node}),
+          ...(result.fault.role === undefined ? {} : {role: result.fault.role})};
+        const value = result.fault.name === undefined ? {fault} : {fault, value: result.value};` : `const fault = {...(result.fault.name === undefined ? {version: result.fault.version} : {name: result.fault.name}), code: {namespace: result.fault.code.namespace, local: result.fault.code.local},
+          string: result.fault.string, ...(result.fault.actor === undefined ? {} : {actor: result.fault.actor})};
+        const value = 'value' in result ? {fault, value: result.value} : {fault};`}
+        ${branched ? "const envelope = {kind: 'soap-fault', ...value};\n        " : ''}if (!validateFault(${branched ? 'envelope' : 'value'})) return send(502, {kind: 'value-invalid', rule: 'http-fault-shape'});
+        return sendJson(502, ${branched ? 'envelope' : 'value'});
+      }
+${branched ? `      if (result.kind === 'application-error') {
+        const value = {kind: 'application-error', branch: result.branch, value: result.value};
+        if (!validateApplicationError(value)) return send(502, {kind: 'value-invalid', rule: 'http-application-error-shape'});
+        return sendJson(502, value);
+      }
+` : ''}      const status = result.kind === 'incompatible-artifact' || result.kind === 'missing-authority' ? 500
+        : result.kind === 'cancelled' ? 499 : result.phase === 'input' ? 400 : 502;
+      return send(status, {kind: result.kind, rule: result.rule, ...(result.diagnostic ? {diagnostic: result.diagnostic} : {})});`;
+  const worker = options.target === 'cloudflare-workers';
+  const validators = worker ? workerValidators(schemas) : undefined;
   // language=TypeScript
-  const body = `import type {FastifyPluginAsync} from 'fastify';
+  const body = worker ? `import {${runtime}} from '@techspokes/typescript-wsdl-client/runtime/checked';
+import {createClient, expectedCapsuleBase64, type Options, type Request as SoapRequest} from ${literal(clientImport)};
+import {validateRequest, validateResponse, validateFault${branched ? ', validateApplicationError' : ''}} from './validators.mjs';
+
+if (expectedCapsuleBase64 !== ${literal(Buffer.from(capsule.bytes).toString('base64'))}) throw new Error('incompatible-artifact: generated gateway/client mismatch');
+const client = createClient(${runtime});
+export default async function handle(input: unknown, base: Options): Promise<Response> {
+  const headers = new Headers();
+  const sendJson = (status: number, body: unknown, type = 'application/json') => {
+    headers.set('content-type', type);
+    return Response.json(body, {status, headers});
+  };
+  const send = (status: number, body?: unknown) => body === undefined ? new Response(null, {status, headers})
+    : sendJson(status, body, 'application/json; charset=utf-8');
+  ${selection === undefined ? '' : 'const setHeader = (name: string, value: string) => headers.set(name, value);'}
+  if (!validateRequest(input)) return send(400, {kind: 'invalid-request'});
+  const result = await client[${literal(expected.contract.selector.operation)}](input as SoapRequest,
+    {...base, soap: {...base.soap${selection === undefined ? '' : `, httpResponseHeaders: ${literal(selection)}`}}});
+${mapping}
+}
+` : `import type {FastifyPluginAsync} from 'fastify';
 import {Ajv} from 'ajv';
 import {types} from 'node:util';
 import {${runtime}} from '@techspokes/typescript-wsdl-client';
@@ -221,41 +278,12 @@ ${branched ? '  const validateApplicationError = ajv.compile(schemas.application
     if (request.raw.aborted || reply.raw.destroyed) controller.abort();
     try {
       const signal = soap.signal ? AbortSignal.any([soap.signal, controller.signal]) : controller.signal;
+      const send = (status: number, body?: unknown) => reply.code(status).send(body);
+      const sendJson = (status: number, body: unknown) => reply.code(status).type('application/json').serializer(value => JSON.stringify(value)).send(body);
+      ${selection === undefined ? '' : 'const setHeader = (name: string, value: string) => reply.raw.setHeader(name, value);'}
       const result = await client[${literal(expected.contract.selector.operation)}](request.body as Request,
         {...base, soap: {...soap, signal${selection === undefined ? '' : `, httpResponseHeaders: ${literal(selection)}`}}});
-${selection === undefined ? '' : `      if (result.http) {
-        // @constraints Node's header store preserves __proto__ as data; Fastify's ordinary header dictionary does not.
-        reply.raw.setHeader(${literal(publication.status)}, String(result.http.status));
-        for (const [name, destination] of ${literal(selection.map(name => [name, publication.headers[name]!]))} as ReadonlyArray<readonly [string, string]>) {
-          const values = result.http.headers[name];
-          if (values) reply.raw.setHeader(destination, values.join(', '));
-        }
-      }
-`}      ${oneWay ? `if (result.kind === 'soap-acknowledgement') return reply.code(202).send();` : `if (result.kind === 'soap-response') {
-        if (!validateResponse(result.value)) return reply.code(502).send({kind: 'value-invalid', rule: 'http-response-shape'});
-        return reply.type('application/json').serializer(value => JSON.stringify(value)).send(result.value);
-      }`}
-      if (result.kind === 'soap-header-fault') return reply.code(502).send({kind: 'soap-header-fault', rule: 'upstream declared SOAP header fault'});
-      if (result.kind === 'soap-fault') {
-        ${soap12 ? `const fault = {version: result.fault.version, code: result.fault.code, string: result.fault.string,
-          subcodes: result.fault.subcodes, reasons: result.fault.reasons,
-          ...(result.fault.name === undefined ? {} : {name: result.fault.name}),
-          ...(result.fault.node === undefined ? {} : {node: result.fault.node}),
-          ...(result.fault.role === undefined ? {} : {role: result.fault.role})};
-        const value = result.fault.name === undefined ? {fault} : {fault, value: result.value};` : `const fault = {...(result.fault.name === undefined ? {version: result.fault.version} : {name: result.fault.name}), code: {namespace: result.fault.code.namespace, local: result.fault.code.local},
-          string: result.fault.string, ...(result.fault.actor === undefined ? {} : {actor: result.fault.actor})};
-        const value = 'value' in result ? {fault, value: result.value} : {fault};`}
-        ${branched ? "const envelope = {kind: 'soap-fault', ...value};\n        " : ''}if (!validateFault(${branched ? 'envelope' : 'value'})) return reply.code(502).send({kind: 'value-invalid', rule: 'http-fault-shape'});
-        return reply.code(502).type('application/json').serializer(value => JSON.stringify(value)).send(${branched ? 'envelope' : 'value'});
-      }
-${branched ? `      if (result.kind === 'application-error') {
-        const value = {kind: 'application-error', branch: result.branch, value: result.value};
-        if (!validateApplicationError(value)) return reply.code(502).send({kind: 'value-invalid', rule: 'http-application-error-shape'});
-        return reply.code(502).type('application/json').serializer(value => JSON.stringify(value)).send(value);
-      }
-` : ''}      const status = result.kind === 'incompatible-artifact' || result.kind === 'missing-authority' ? 500
-        : result.kind === 'cancelled' ? 499 : result.phase === 'input' ? 400 : 502;
-      return reply.code(status).send({kind: result.kind, rule: result.rule, ...(result.diagnostic ? {diagnostic: result.diagnostic} : {})});
+${mapping}
     } finally {
       request.raw.removeListener('aborted', disconnected);
       reply.raw.removeListener('close', disconnected);
@@ -271,6 +299,10 @@ export default plugin;
     checkSemanticBudget(inspectDirectOperation(expected.contract).context.budget);
     if (options.signal?.aborted) throw new Error('Checked gateway generation cancelled');
     write(path.join(options.gatewayDir, 'plugin.ts'), source);
+    if (validators) {
+      write(path.join(options.gatewayDir, 'validators.mjs'), validators.source);
+      write(path.join(options.gatewayDir, 'validators.d.mts'), validators.declarations);
+    }
     write(path.join(options.gatewayDir, 'schemas.json'), JSON.stringify(schemas, null, 2) + '\n');
     write(options.openapiFile, JSON.stringify(doc, null, 2) + '\n');
   };
@@ -283,7 +315,7 @@ export default plugin;
  * @throws For mixed native handles, invalid/colliding paths, cancellation or filesystem failures.
  */
 export async function generateComponentServiceGateway(expected: readonly ReconstructedComponentSource[], options: {
-  clientDir: string; gatewayDir: string; openapiFile: string; basePath: string; signal?: AbortSignal; emit?: boolean; httpResponseHeaders?: readonly string[];
+  clientDir: string; gatewayDir: string; openapiFile: string; basePath: string; target?: GatewayTarget; signal?: AbortSignal; emit?: boolean; httpResponseHeaders?: readonly string[];
   httpResponseHeaderNames?: Readonly<Record<string, string>>; httpResponseStatusHeaderName?: string;
 }) {
   const operations = inspectComponentSourceService(expected), routes: Record<string, string> = Object.create(null) as Record<string, string>;
@@ -297,7 +329,7 @@ export async function generateComponentServiceGateway(expected: readonly Reconst
   for (const [index, operation] of operations.entries()) {
     tick(); const name = operation.contract.selector.operation, routePath = `${options.basePath}/${encodeURIComponent(name)}`;
     const result = await generateComponentGateway(operation, {clientDir: path.join(options.clientDir, 'operations', String(index)),
-      gatewayDir: path.join(options.gatewayDir, 'routes', String(index)), openapiFile: path.join(options.gatewayDir, 'routes', String(index), 'openapi.json'), routePath, httpResponseHeaders: options.httpResponseHeaders, httpResponseHeaderNames: options.httpResponseHeaderNames, httpResponseStatusHeaderName: options.httpResponseStatusHeaderName, signal: options.signal, emit: false});
+      gatewayDir: path.join(options.gatewayDir, 'routes', String(index)), openapiFile: path.join(options.gatewayDir, 'routes', String(index), 'openapi.json'), routePath, target: options.target, httpResponseHeaders: options.httpResponseHeaders, httpResponseHeaderNames: options.httpResponseHeaderNames, httpResponseStatusHeaderName: options.httpResponseStatusHeaderName, signal: options.signal, emit: false});
     emissions.push(result.emit);
     const doc = result.doc as Record<string, unknown>;
     documents.push(doc); routes[name] = routePath;
@@ -325,7 +357,19 @@ export async function generateComponentServiceGateway(expected: readonly Reconst
   const mixed = operations.some(operation => operation.responseBranches) && operations.some(operation => !operation.responseBranches);
   const hasHeaders = operations.some(operation => operation.contract.headers?.length);
   const dynamicClient = hasHeaders && hasModuleUrlDelimiters(clientImport);
-  const lines = ["import type {FastifyPluginAsync} from 'fastify';", "import {types} from 'node:util';",
+  const workerOptions = (index: number) => hasHeaders
+    ? `serviceOperationOptions(clientOptions, ${index}, ${mixed && !operations[index]!.responseBranches})`
+    : mixed && !operations[index]!.responseBranches ? 'retainedClientOptions' : 'clientOptions';
+  const lines = options.target === 'cloudflare-workers' ? [
+    `import {${hasHeaders ? 'serviceOperationOptions, ' : ''}type Options} from ${literal(clientImport)};`,
+    ...operations.map((_, index) => `import operation_${index} from './routes/${index}/plugin.js';`),
+    `export const expectedOpenApiJson = ${literal(JSON.stringify(doc))};`,
+    'export function createRoutes(capsules: Readonly<Record<string, Uint8Array>>) {',
+    ...names.map(name => `  if (!Object.hasOwn(capsules, ${literal(name)})) throw new Error('Missing operation capsule');`),
+    '  return new Map<string, (body: unknown, clientOptions: Options) => Promise<Response>>([',
+    ...names.map((name, index) => `    [${literal(routes[name])}, (body, clientOptions) => {\n${mixed && !hasHeaders && !operations[index]!.responseBranches ? '      const {branchSources, ...retainedClientOptions} = clientOptions;\n' : ''}      return operation_${index}(body, {...${workerOptions(index)}, capsule: capsules[${literal(name)}]!});\n    }],`),
+    '  ]);', '}', '',
+  ] : ["import type {FastifyPluginAsync} from 'fastify';", "import {types} from 'node:util';",
     hasHeaders && !dynamicClient ? `import {serviceOperationOptions, type Options} from ${literal(clientImport)};` : `import type {Options} from ${literal(clientImport)};`,
     ...operations.map((_, index) => `import operation_${index} from './routes/${index}/plugin.js';`),
     'export interface CheckedGatewayOptions {readonly clientOptions: Options; readonly capsules: Readonly<Record<string, Uint8Array>>}',
@@ -344,7 +388,7 @@ export async function generateComponentServiceGateway(expected: readonly Reconst
     ...(mixed && !hasHeaders ? ['  const {branchSources, ...retainedClientOptions} = clientOptions;', '  void branchSources;'] : []),
     `  const capsules = data(outer.capsules, ${literal(names)});`,
     ...operations.map((operation, index) => `  if (!Object.hasOwn(capsules, ${literal(operation.contract.selector.operation)})) throw new TypeError('Missing operation capsule');
-  await fastify.register(operation_${index}, {clientOptions: {...${hasHeaders ? `serviceOperationOptions(clientOptions, ${index}, ${mixed && !operation.responseBranches})` : mixed && !operation.responseBranches ? 'retainedClientOptions' : 'clientOptions'}, capsule: capsules[${literal(operation.contract.selector.operation)}] as Uint8Array}});`),
+  await fastify.register(operation_${index}, {clientOptions: {...${workerOptions(index)}, capsule: capsules[${literal(operation.contract.selector.operation)}] as Uint8Array}});`),
     '};', 'export default plugin;', '',
   ];
   tick();

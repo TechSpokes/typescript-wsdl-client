@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:t="urn:checked:forecast" xmlns:v="urn:checked:forecast:values" targetNamespace="urn:checked:forecast">
+  <wsdl:types>
+    <xs:schema targetNamespace="urn:checked:forecast" elementFormDefault="qualified">
+      <xs:import namespace="urn:checked:forecast:values" schemaLocation="import-forecast-types.xsd"/>
+      <xs:complexType name="ForecastRequest"><xs:sequence><xs:element name="city" type="xs:string"/><xs:element name="days" type="v:Days"/></xs:sequence></xs:complexType>
+      <xs:complexType name="ForecastResponse"><xs:sequence><xs:element name="city" type="xs:string"/><xs:element name="temperature" type="xs:int" minOccurs="0" maxOccurs="unbounded"/><xs:element name="complete" type="xs:boolean"/></xs:sequence></xs:complexType>
+      <xs:complexType name="ForecastFault"><xs:sequence><xs:element name="code" type="xs:string"/><xs:element name="message" type="xs:string"/></xs:sequence></xs:complexType>
+      <xs:element name="GetForecast" type="t:ForecastRequest"/>
+      <xs:element name="GetForecastResponse" type="t:ForecastResponse"/>
+      <xs:element name="GetOutlook" type="t:ForecastRequest"/>
+      <xs:element name="GetOutlookResponse" type="t:ForecastResponse"/>
+      <xs:element name="GetHistory" type="t:ForecastRequest"/>
+      <xs:element name="GetHistoryResponse" type="t:ForecastResponse"/>
+      <xs:element name="ForecastFault" type="t:ForecastFault"/>
+    </xs:schema>
+  </wsdl:types>
+  <wsdl:message name="GetForecastInput"><wsdl:part name="parameters" element="t:GetForecast"/></wsdl:message>
+  <wsdl:message name="GetForecastOutput"><wsdl:part name="parameters" element="t:GetForecastResponse"/></wsdl:message>
+  <wsdl:message name="GetOutlookInput"><wsdl:part name="parameters" element="t:GetOutlook"/></wsdl:message>
+  <wsdl:message name="GetOutlookOutput"><wsdl:part name="parameters" element="t:GetOutlookResponse"/></wsdl:message>
+  <wsdl:message name="GetHistoryInput"><wsdl:part name="parameters" element="t:GetHistory"/></wsdl:message>
+  <wsdl:message name="GetHistoryOutput"><wsdl:part name="parameters" element="t:GetHistoryResponse"/></wsdl:message>
+  <wsdl:message name="ForecastError"><wsdl:part name="detail" element="t:ForecastFault"/></wsdl:message>
+  <wsdl:portType name="ForecastPortType">
+    <wsdl:operation name="GetForecast"><wsdl:input message="t:GetForecastInput"/><wsdl:output message="t:GetForecastOutput"/><wsdl:fault name="ForecastError" message="t:ForecastError"/></wsdl:operation>
+    <wsdl:operation name="GetOutlook"><wsdl:input message="t:GetOutlookInput"/><wsdl:output message="t:GetOutlookOutput"/><wsdl:fault name="ForecastError" message="t:ForecastError"/></wsdl:operation>
+    <wsdl:operation name="GetHistory"><wsdl:input message="t:GetHistoryInput"/><wsdl:output message="t:GetHistoryOutput"/><wsdl:fault name="ForecastError" message="t:ForecastError"/></wsdl:operation>
+  </wsdl:portType>
+  <wsdl:binding name="ForecastBinding" type="t:ForecastPortType"><soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <wsdl:operation name="GetForecast"><soap:operation soapAction="urn:checked:GetForecast"/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output><wsdl:fault name="ForecastError"><soap:fault name="ForecastError" use="literal"/></wsdl:fault></wsdl:operation>
+    <wsdl:operation name="GetOutlook"><soap:operation soapAction="urn:checked:GetOutlook"/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output><wsdl:fault name="ForecastError"><soap:fault name="ForecastError" use="literal"/></wsdl:fault></wsdl:operation>
+    <wsdl:operation name="GetHistory"><soap:operation soapAction="urn:checked:GetHistory"/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output><wsdl:fault name="ForecastError"><soap:fault name="ForecastError" use="literal"/></wsdl:fault></wsdl:operation>
+  </wsdl:binding>
+</wsdl:definitions>

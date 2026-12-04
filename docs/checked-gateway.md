@@ -2,6 +2,28 @@
 
 Generation offers legacy, the default, and opt-in checked components. Start with [Try Opt-in Checked Generation](checked-generation.md) for an installed trial and feedback instructions. This reference describes configuration, shipped direct-runtime compatibility and coverage boundaries.
 
+## Cloudflare Workers target
+
+Select `--gateway-target cloudflare-workers` on a checked `pipeline`, or on both standalone `gateway` and `app` commands. Fastify is the default. The pipeline API accepts `gateway.target` and the standalone checked gateway and app APIs accept `target`. Give each host its own output directories.
+
+```bash
+npx wsdl-tsc pipeline --model checked-components-v1 --gateway-target cloudflare-workers \
+  --wsdl-source service.wsdl --client-dir .generated/worker/client \
+  --gateway-dir .generated/worker/gateway --openapi-file .generated/worker/openapi.json \
+  --gateway-version-prefix v1 --gateway-service-name weather --init-app --app-dir .generated/worker
+cd .generated/worker
+npm install
+npm run typecheck
+npm run build
+npm run dev
+```
+
+`build` produces a local Wrangler deployment bundle. `dev` serves the Worker locally. Edit `worker-settings.json` for Wrangler configuration. To override the selected WSDL address during development, set `SOAP_ENDPOINT` in the app's `.dev.vars`. The scaffold reads that binding per request. Use `GET /openapi.json` to see the generated POST routes.
+
+Each build reads the generated source inventory and includes its WSDL/XSD snapshots, operation capsules and OpenAPI as data modules. The Worker reads those bytes from `/bundle` and checks their ownership and digests. The Node generator compiles the JSON validators ahead of time. The scaffold pins the Wrangler compatibility date and the Axios Node adapter used by the checked SOAP transport.
+
+The host accepts buffered JSON requests of up to 1 MiB. Configure local listening through Wrangler. The optional Fastify test scaffold requires the Fastify target. The packed-package qualification exercises local SOAP 1.1 over HTTP with a WSDL import, an XSD import, multiple operations and typed faults. Cloud deployment, private upstream connectivity and credential configuration require validation for the intended service.
+
 ## Component service generation
 
 ### Selected upstream HTTP response headers
