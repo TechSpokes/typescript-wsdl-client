@@ -1078,8 +1078,8 @@ if (rawArgs[0] === "pipeline" && !hasServicesConfig) {
     for (const arg of rawArgs.slice(1).filter(a => a.startsWith('--'))) {
       if (!allowed.has(arg.slice(2).split('=')[0]!)) handleCLIError(`Unsupported checked model option: ${arg.split('=')[0]}`);
     }
-    if (pipelineArgv['gateway-target'] === 'cloudflare-workers' && (explicitOption('app-host') || explicitOption('app-port')))
-      handleCLIError('Workers use Wrangler host and port settings');
+    if (pipelineArgv['gateway-target'] === 'cloudflare-workers' && !pipelineArgv['init-app'] && (explicitOption('app-host') || explicitOption('app-port')))
+      handleCLIError('Use --init-app to configure the Worker development address');
     if (pipelineArgv['init-app'] && !pipelineArgv['app-dir']) handleCLIError(`${pipelineArgv.model} requires explicit --app-dir with --init-app`);
     if (pipelineArgv['openapi-format'] && pipelineArgv['openapi-format'] !== 'json') handleCLIError(`${pipelineArgv.model} emits JSON OpenAPI only`);
     await runCheckedGenerationCommand(pipelineArgv, checkedComponents => runGenerationPipeline({

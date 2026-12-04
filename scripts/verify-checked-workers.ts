@@ -49,15 +49,23 @@ async function buildConsumers() {
       '--client-dir', path.join(project, 'client'), '--openapi-file', path.join(project, 'openapi.json'),
       '--gateway-dir', path.join(project, 'gateway'), '--gateway-service-name', 'weather', '--gateway-version-prefix', 'v1',
       '--init-app', '--app-dir', project];
-    await run([cli, 'pipeline', ...args, ...(project === worker ? ['--gateway-target', 'cloudflare-workers'] : [])], consumer);
-    await run([npmCli!, ...install], project);
+    await run([cli, 'pipeline', ...args, ...(project === worker ? ['--gateway-target', 'cloudflare-workers', '--app-port', '3030'] : [])], consumer);
     if (project === worker) {
       const http = args.slice(0, args.indexOf('--init-app'));
       const target = ['--gateway-target', 'cloudflare-workers'];
+      const settingsFile = path.join(project, 'worker-settings.json');
+      const settings = async () => JSON.parse(await readFile(settingsFile, 'utf8')) as Record<string, unknown>;
+      assert.deepEqual((await settings()).dev, {port: 3030});
+      await assert.rejects(run([cli, 'pipeline', ...http, ...target, '--app-port', '3030'], consumer), /Use --init-app/);
       await run([cli, 'gateway', ...http, ...target], consumer);
-      await run([cli, 'app', ...http, ...target, '--app-dir', project], consumer);
-      await assert.rejects(run([cli, 'pipeline', ...http, ...target, '--app-port', '3030'], consumer), /Wrangler host and port/);
+      await run([cli, 'app', ...http, ...target, '--app-dir', project, '--force', '--host', '127.0.0.1'], consumer);
+      const custom = await settings();
+      assert.deepEqual(custom.dev, {ip: '127.0.0.1'});
+      await writeFile(path.join(project, 'included.asset'), 'consumer data');
+      await writeFile(path.join(project, 'excluded.asset'), 'outside module inventory');
+      await writeFile(settingsFile, JSON.stringify({...custom, rules: [{type: 'Data', globs: ['included.asset'], fallthrough: false}]}));
     }
+    await run([npmCli!, ...install], project);
     const alternate = project === worker ? 'fastify' : 'cloudflare-workers';
     const plugin = path.join(project, 'gateway/plugin.ts');
     const before = await readFile(plugin);
@@ -86,7 +94,7 @@ function elements(xml: string): string[] {
 async function compareHosts() {
   const bundle = path.join(worker, 'dist');
   const fromWorker = createRequire(path.join(worker, 'package.json'));
-  const expectedFiles = ['client/source-resources.json', 'openapi.json',
+  const expectedFiles = ['client/source-resources.json', 'openapi.json', 'included.asset',
     ...['forecast-service.wsdl', 'forecast-operations.wsdl', 'import-forecast-types.xsd'].map(name => 'client/source/files/' + name),
     ...operations.map((_, i) => 'client/operations/' + i + '/contract.json')];
   const files = (await readdir(bundle, {recursive: true, withFileTypes: true})).filter(file => file.isFile())
@@ -121,7 +129,7 @@ async function compareHosts() {
   let runtime: Awaited<ReturnType<typeof startPackedWorker>> | undefined;
   try {
     const {buildServer} = await import(pathToFileURL(path.join(fastify, 'dist/server.js')).href) as {
-      buildServer(options: {endpoint: string}): Promise<import('fastify').FastifyInstance>;
+      buildServer(options: {endpoint: string; bodyLimit?: number}): Promise<import('fastify').FastifyInstance>;
     };
     app = await buildServer({endpoint});
     const nodeUrl = await app.listen({host: '127.0.0.1', port: 0});
@@ -160,6 +168,23 @@ async function compareHosts() {
     for (const host of hosts) assert.equal((await request(host, '/v1/weather/GetForecast', {city: 'Paris', days: 8})).status, 400);
     assert.equal(calls.length, before);
     console.log('Imported Days facet rejected before dispatch on both hosts. Verified ' + calls.length + ' SOAP calls.');
+    const city = 'x'.repeat(2 * 1024 * 1024), large = {city, days: 2};
+    const route = '/v1/weather/GetForecast';
+    // Exercise Fastify's early parser refusal without racing the client still uploading the rejected body.
+    assert.equal((await app.inject({method: 'POST', url: route, payload: large})).statusCode, 413);
+    assert.equal(calls.length, before);
+    await app.close();
+    app = await buildServer({endpoint, bodyLimit: Buffer.byteLength(JSON.stringify(large))});
+    const configuredNode = await app.listen({host: '127.0.0.1', port: 0});
+    for (const host of [configuredNode, await runtime.ready]) {
+      const result = await request(host, route, large);
+      assert.equal(result.status, 200);
+      assert.deepEqual(result.body, {city: 'Paris', temperature: [10], complete: true});
+      assert.ifError(receiveError);
+      assert(calls.at(-1)?.elements.includes(city), 'Origin must receive the complete 2 MiB city field');
+    }
+    assert.equal(calls.length, before + 2);
+    console.log('A 2 MiB field reached the SOAP origin through the stock Worker and Fastify with an explicit bodyLimit.');
   } finally {
     try {await runtime?.dispose();} finally {
       try {await app?.close();} finally {

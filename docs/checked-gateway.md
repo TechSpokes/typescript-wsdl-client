@@ -22,7 +22,9 @@ npm run dev
 
 Each build reads the generated source inventory and includes its WSDL/XSD snapshots, operation capsules and OpenAPI as data modules. The Worker reads those bytes from `/bundle` and checks their ownership and digests. The Node generator compiles the JSON validators ahead of time. The scaffold pins the Wrangler compatibility date and the Axios Node adapter used by the checked SOAP transport.
 
-The host accepts buffered REST JSON requests of up to 1 MiB. Configure local listening through Wrangler. The optional Fastify test scaffold requires the Fastify target.
+The Worker buffers incoming JSON under the deployment's request and memory limits. The Fastify host uses Fastify's default request size limit of 1 MiB. Set `bodyLimit` in bytes in the file selected by `CHECKED_GATEWAY_CONFIG` or pass it to `buildServer` to choose a different Fastify limit.
+
+Use `--app-host` and `--app-port` on `pipeline --init-app`, or `--host` and `--port` on `app`, to set Wrangler's local development address. Omitted values use Wrangler's defaults. Add custom module rules to `worker-settings.json` to bundle additional application files alongside the checked inventory. The optional Fastify test scaffold requires the Fastify target.
 
 ### Packed-package comparison with Fastify
 
@@ -41,7 +43,7 @@ The generated Worker entry reads `SOAP_ENDPOINT`. For the secured operation, a t
 
 ### Streaming and isolate memory
 
-Both checked targets reject `--stream-config` and buffer the upstream response for SOAP admission. The checked path may hold response bytes, decoded XML, mapped values and serialized JSON during one request. The 1 MiB REST input limit does not bound those allocations.
+Both checked targets reject `--stream-config` and buffer the upstream response for SOAP admission. The checked path may hold response bytes, decoded XML, mapped values and serialized JSON during one request.
 
 An experimental Worker entry reuses the packed legacy SOAP 1.1 streaming client, record mapper and encoders. With identity encoding, both it and the generated legacy Fastify route deliver a complete record as NDJSON or a JSON array while the origin waits to send the next one. This probe uses a flat record schema. Checked streaming would need incremental SOAP validation and an explicit contract for errors after the first response byte.
 

@@ -17,11 +17,9 @@ if (JSON.stringify(spec) !== expectedOpenApiJson) throw new Error('incompatible-
 
 async function readJson(request: Request): Promise<unknown> {
   const decoder = new TextDecoder('utf-8', {fatal: true, ignoreBOM: false});
-  let bytes = 0, json = '';
+  let json = '';
   if (!request.body) throw new SyntaxError('Missing JSON body');
   for await (const chunk of request.body) {
-    bytes += chunk.byteLength;
-    if (bytes > 1_048_576) throw new RangeError('Request body exceeds 1 MiB');
     json += decoder.decode(chunk, {stream: true});
   }
   return JSON.parse(json + decoder.decode()) as unknown;
@@ -38,8 +36,8 @@ export default {
     if (request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json')
       return Response.json({kind: 'unsupported-media-type'}, {status: 415});
     let body: unknown;
-    try {body = await readJson(request);} catch (error) {
-      return Response.json({kind: 'invalid-request'}, {status: error instanceof RangeError ? 413 : 400});
+    try {body = await readJson(request);} catch {
+      return Response.json({kind: 'invalid-request'}, {status: 400});
     }
     const endpoint = env.SOAP_ENDPOINT;
     return handle(body, {...sources, soap: {service: selected.service, port: selected.port, signal: request.signal,

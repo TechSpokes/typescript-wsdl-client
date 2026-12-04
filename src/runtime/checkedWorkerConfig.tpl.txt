@@ -30,7 +30,12 @@ for (const file of Object.values(manifest.runtime.capsuleFiles)) {
   if (!/^operations\/\d+\/contract\.json$/.test(file)) throw new Error('Expected generated operation capsule');
   include(path.resolve(client, file), client);
 }
-const settings = JSON.parse(fs.readFileSync(path.join(root, 'worker-settings.json'), 'utf8')) as Record<string, unknown>;
-// Limit additional-module discovery to the installed inventory, including after regeneration.
-const rules = [{type: 'Data', globs: [...modules].sort(), fallthrough: false}, {type: 'Text', globs: [], fallthrough: false}, {type: 'CompiledWasm', globs: [], fallthrough: false}];
+const settings = JSON.parse(fs.readFileSync(path.join(root, 'worker-settings.json'), 'utf8')) as {
+  rules?: {type: string; globs: string[]; fallthrough?: boolean}[];
+};
+const {rules: configuredRules = []} = settings;
+const configuredTypes = new Set(configuredRules.map(rule => rule.type));
+// Include the checked inventory first and preserve explicitly configured Wrangler module rules.
+const rules = [{type: 'Data', globs: [...modules].sort(), fallthrough: configuredTypes.has('Data')}, ...configuredRules,
+  ...['Text', 'CompiledWasm'].filter(type => !configuredTypes.has(type)).map(type => ({type, globs: [], fallthrough: false}))];
 fs.writeFileSync(path.join(root, '.checked-wrangler.json'), JSON.stringify({...settings, find_additional_modules: true, rules}, null, 2));

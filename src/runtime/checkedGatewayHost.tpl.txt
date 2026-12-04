@@ -21,6 +21,7 @@ export interface CheckedGatewayConfig {
   readonly caFile?: string;
   readonly host?: string;
   readonly port?: number;
+  readonly bodyLimit?: number;
   readonly timeoutMs?: number;
   readonly limits?: Options['soap']['limits'];
   readonly capabilities?: Options['soap']['capabilities'];
@@ -45,7 +46,7 @@ __GENERATED_SOURCES__
  */
 export async function buildServer(supplied: CheckedGatewayConfig = {}) {
   const supported = ['localSource', 'fileRoots', 'endpoint', 'allowedEndpoints', 'capsuleFiles', 'sourceResources', 'sourceOrigins',
-    'sourceUri', 'namespaceLocations', 'standardLibraries', 'recordSources', __BRANCH_KEY__'caFile', 'host', 'port', 'timeoutMs', 'limits', 'capabilities', 'signal', 'upstream', 'headerValues', 'headerProcessors'];
+    'sourceUri', 'namespaceLocations', 'standardLibraries', 'recordSources', __BRANCH_KEY__'caFile', 'host', 'port', 'bodyLimit', 'timeoutMs', 'limits', 'capabilities', 'signal', 'upstream', 'headerValues', 'headerProcessors'];
   if (!supplied || typeof supplied !== 'object' || types.isProxy(supplied)
     || ![null, Object.prototype].includes(Object.getPrototypeOf(supplied) as object | null)
     || Reflect.ownKeys(supplied).some(key => typeof key !== 'string' || !supported.includes(key)
@@ -81,7 +82,7 @@ export async function buildServer(supplied: CheckedGatewayConfig = {}) {
       ...(config.headerProcessors === undefined ? {} : {headerProcessors: config.headerProcessors}),
     },
   };
-  const app = Fastify({logger: false});
+  const app = Fastify({logger: false, ...(config.bodyLimit === undefined ? {} : {bodyLimit: config.bodyLimit})});
   try {__HOST_GATEWAY_LOAD__
     const openapi: unknown = JSON.parse(fs.readFileSync(path.resolve(projectRoot, __OPENAPI_FILE__), 'utf8'));
     if (JSON.stringify(openapi) !== expectedOpenApiJson) throw new Error('incompatible-artifact: mixed checked OpenAPI and gateway; regenerate together');

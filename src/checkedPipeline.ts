@@ -562,7 +562,7 @@ export async function runCheckedPipeline(opts: PipelineOptions) {
     }
   };
   rejectExtra(opts.openapi, ['outFile']);
-  assertGatewayTarget(opts.gateway.target, {...opts.app, test: opts.test});
+  assertGatewayTarget(opts.gateway.target, {test: opts.test});
   rejectExtra(opts.gateway, ['outDir', 'versionSlug', 'serviceSlug', 'target']);
   rejectExtra(opts.app, ['appDir', 'force', 'host', 'port']);
   rejectExtra(opts.test, ['testDir', 'force']);

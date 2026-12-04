@@ -4,11 +4,10 @@ import {Ajv} from 'ajv';
 export type GatewayTarget = 'fastify' | 'cloudflare-workers';
 
 /** Reject host-specific controls before any checked artifacts are written. */
-export function assertGatewayTarget(target?: GatewayTarget, options: {host?: string; port?: number; test?: unknown} = {}): void {
+export function assertGatewayTarget(target?: GatewayTarget, options: {test?: unknown} = {}): void {
   if (target === undefined || target === 'fastify') return;
   if (target !== 'cloudflare-workers') throw new TypeError('Unknown checked gateway target');
-  if (options.host !== undefined || options.port !== undefined || options.test !== undefined)
-    throw new TypeError('Workers use Wrangler host and port settings. Generated Fastify tests require the fastify target');
+  if (options.test !== undefined) throw new TypeError('Generated Fastify tests require the fastify target');
 }
 
 /** Compile the same strict route schemas ahead of time for isolates that disallow dynamic code generation. */

@@ -96,6 +96,7 @@ export async function generateCheckedApp(options: GenerateCheckedAppOptions): Pr
       devDependencies: {'@types/node': '^26.6.6', typescript: '^6.0.3', wrangler: '4.171.0'},
     };
     const settings = {name: 'checked-soap-gateway', main: 'worker.ts', compatibility_date: '2026-12-01',
+      ...(options.host === undefined && options.port === undefined ? {} : {dev: {ip: options.host, port: options.port}}),
       alias: {axios: './node_modules/axios/dist/node/axios.cjs'}};
     const config = {compilerOptions: {strict: true, target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler',
       lib: ['ES2022'], types: ['node'], skipLibCheck: true, noEmit: true}, include: ['worker.ts', 'worker-configuration.d.ts', 'build-worker-config.ts']};

@@ -25,7 +25,7 @@ See [Start Here](docs/start-here.md) for detailed guidance on choosing a path.
 
 Legacy generation is the default. Opt into native validation of supported SOAP contracts with `--model checked-components-v1`. Generate the whole stack with `pipeline` or run [`client`, `openapi`, `gateway`, and `app` separately](docs/checked-generation.md#generate-the-checked-stack-in-separate-commands).
 
-Add `--gateway-target cloudflare-workers` to generate a stateless Workers gateway. See [Cloudflare Workers setup](docs/checked-gateway.md#cloudflare-workers-target).
+Add `--gateway-target cloudflare-workers` to generate a stateless Workers gateway. With `--init-app`, use `--app-host` and `--app-port` to choose its local development address. See [Cloudflare Workers setup](docs/checked-gateway.md#cloudflare-workers-target).
 
 Unambiguous sources select their service and operations automatically; ambiguous sources need an explicit `--checked-config`. Checked mode refuses unsupported or unresolved constructs rather than silently dropping their rules; the [checked gateway guide](docs/checked-gateway.md) explains configuration and scope.
 

@@ -189,8 +189,8 @@ When `--init-app` is used and `--openapi-servers` is not provided, servers defau
 | `--force-init` | `false` | Overwrite existing scaffold files |
 | `--app-dir` | sibling `app/` | Output directory for app scaffold |
 | `--app-openapi-mode` | `copy` | How to handle OpenAPI file: copy or reference |
-| `--app-host` | `127.0.0.1` | Default server host |
-| `--app-port` | `3000` | Default server port |
+| `--app-host` | Fastify `127.0.0.1`, otherwise Wrangler's default | Local server host |
+| `--app-port` | Fastify `3000`, otherwise Wrangler's default | Local server port |
 | `--app-prefix` | (empty) | Route prefix |
 
 ### Test Suite Flags
@@ -578,8 +578,8 @@ npx wsdl-tsc app \
 | `--catalog-file` | {client-dir}/catalog.json | Path to catalog.json |
 | `--app-dir` | {gateway-dir}/../app | Output directory |
 | `--import-extensions` | Inferred or js | Import style |
-| `--host` | 127.0.0.1 | Default server host |
-| `--port` | 3000 | Default server port |
+| `--host` | Fastify `127.0.0.1`, otherwise Wrangler's default | Local server host |
+| `--port` | Fastify `3000`, otherwise Wrangler's default | Local server port |
 | `--prefix` | (empty) | Route prefix |
 | `--logger` | true | Enable Fastify logger |
 | `--openapi-mode` | copy | copy or reference |
