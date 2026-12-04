@@ -218,21 +218,20 @@ if (rawArgs[0] === 'inspect-response') {
   const cancel = () => controller.abort();
   process.on('SIGINT', cancel);
   try {
-    const read = (file: string): Buffer => readBoundedFile(file, 1024 * 1024);
-    const choices = parseCheckedComponentChoices(JSON.parse(read(argv['checked-config']).toString('utf8')));
+    const choices = parseCheckedComponentChoices(JSON.parse(readBoundedFile(argv['checked-config']).toString('utf8')));
     const selectors = choices.selectors?.filter(selector => selector.operation === argv.operation) ?? [];
     if (selectors.length !== 1) {
       console.error('Set checked-config selectors to exactly one matching operation; narrow the binding when operation names collide');
       throw new TypeError('Ambiguous or missing inspection selector');
     }
-    const metadata: unknown = argv['response-metadata'] ? JSON.parse(read(argv['response-metadata']).toString('utf8')) : undefined;
+    const metadata: unknown = argv['response-metadata'] ? JSON.parse(readBoundedFile(argv['response-metadata']).toString('utf8')) : undefined;
     if (metadata !== undefined && (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)
       || Object.keys(metadata).some(key => !['status', 'contentType', 'contentEncoding'].includes(key))
       || !('status' in metadata) || !Number.isInteger(metadata.status) || Number(metadata.status) < 100 || Number(metadata.status) > 599
       || !('contentType' in metadata) || typeof metadata.contentType !== 'string'
       || ('contentEncoding' in metadata && typeof metadata.contentEncoding !== 'string'))) throw new TypeError('Invalid response metadata');
     const report = await inspectCheckedResponse(argv['wsdl-source'], {checkedComponents: choices, selector: selectors[0]!,
-      responseBytes: read(argv['response-file']), signal: controller.signal,
+      responseBytes: readBoundedFile(argv['response-file']), signal: controller.signal,
       includeCorrectionDraft: argv['corrections-draft'] !== undefined,
       ...(metadata === undefined ? {} : {responseMetadata: metadata as {status: number; contentType: string; contentEncoding?: string}})});
     // @why Exact local source pins belong only in the explicitly requested draft artifact.

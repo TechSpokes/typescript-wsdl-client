@@ -45,6 +45,20 @@ async function setup() {
 }
 
 describe('public component service pipeline', () => {
+  it('derives stable Worker names from the WSDL service and route identity', async () => {
+    async function generateName(service: string, versionSlug: string) {
+      const {options, project} = await setup();
+      await writeFile(options.wsdl, (await readFile(options.wsdl, 'utf8')).replaceAll('ImportService', service));
+      await runGenerationPipeline({...options, checkedComponents: undefined, test: undefined,
+        gateway: {...options.gateway!, versionSlug, target: 'cloudflare-workers'}});
+      return (JSON.parse(await readFile(path.join(project, 'worker-settings.json'), 'utf8')) as {name: string}).name;
+    }
+    const name = await generateName('Orders', 'v1');
+    expect(name).toMatch(/^gateway-orders-[0-9a-f]{16}$/);
+    expect(await generateName('Orders', 'v1')).toBe(name);
+    expect(await generateName('ORDERS', 'v1')).not.toBe(name);
+    expect(await generateName('Orders', 'v2')).not.toBe(name);
+  });
   it('rebuilds the Worker module list from the current source inventory after selecting fewer operations', async () => {
     const {project, options} = await setup();
     const settings: PipelineOptions = {...options, wsdl: path.resolve('test/fixtures/workers/forecast-service.wsdl'),

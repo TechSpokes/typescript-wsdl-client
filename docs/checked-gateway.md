@@ -26,6 +26,8 @@ The Worker buffers incoming JSON under the deployment's request and memory limit
 
 Use `--app-host` and `--app-port` on `pipeline --init-app`, or `--host` and `--port` on `app`, to set Wrangler's local development address. Omitted values use Wrangler's defaults. Add custom module rules to `worker-settings.json` to bundle additional application files alongside the checked inventory. The optional Fastify test scaffold requires the Fastify target.
 
+New scaffolds derive the Wrangler deployment name from the selected WSDL service's namespace and local name, port, and REST base path. Gateways with the same identity get the same name across checkouts. Set `name` in `worker-settings.json` to deploy multiple instances of the same gateway or keep an existing deployment name. Ordinary regeneration preserves that file.
+
 ### Packed-package comparison with Fastify
 
 `npm run verify:workers` installs the tarball outside the checkout and calls both generated hosts over loopback. A separate SOAP origin checks the requests. The SOAP 1.1 fixture exercises WSDL and XSD imports, three operations and declared faults. The SOAP 1.2 fixture checks the envelope, action media parameter and declared header on the wire.
@@ -375,7 +377,7 @@ Every use of the selected shared declaration adopts its new type in that project
 
 ### Offline response inspection
 
-Use `inspect-response` with a local WSDL, closed snapshot configuration, one configured operation and a saved SOAP response. It does not acquire missing remote metadata, dispatch SOAP, or read credentials. Create the output directory first; existing report or draft files are not overwritten.
+Use `inspect-response` with a local WSDL, closed snapshot configuration, one configured operation and a saved SOAP response. The inspector buffers the capture in memory and accepts captures and XML text values above 1 MiB. Programmatic callers can supply `limits.maxBytes` and `limits.maxText`. It does not acquire missing remote metadata, dispatch SOAP, or read credentials. Create the output directory first; existing report or draft files are not overwritten.
 
 ```bash
 npx wsdl-tsc inspect-response --wsdl-source ./sources/service.wsdl --checked-config ./checked.json --operation Fetch --response-file ./captures/fetch.xml --report .generated/inspection.json --corrections-draft .generated/corrections-draft.json

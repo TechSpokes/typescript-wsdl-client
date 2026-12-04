@@ -4,6 +4,7 @@
  * @constraints Physical source permission remains explicit; component endpoint restrictions are optional.
  */
 import fs from 'node:fs';
+import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {checkedModuleLoad, checkedModulePath, hasModuleUrlDelimiters} from '../generation/checkedModulePath.js';
 import {writeGeneratedSource} from '../generation/writeGeneratedSource.js';
@@ -95,7 +96,16 @@ export async function generateCheckedApp(options: GenerateCheckedAppOptions): Pr
       dependencies: {'@techspokes/typescript-wsdl-client': `^${ownPackage.version}`, axios: '^1.20.0', ajv: '^8.20.0'},
       devDependencies: {'@types/node': '^26.6.6', typescript: '^6.0.3', wrangler: '4.171.0'},
     };
-    const settings = {name: 'checked-soap-gateway', main: 'worker.ts', compatibility_date: '2026-12-01',
+    const spec = JSON.parse(fs.readFileSync(options.openapiFile, 'utf8')) as {
+      'x-checked-model': {selection: {service: {namespace: string; local: string}; port: string}};
+      paths: Record<string, unknown>;
+    };
+    const {service, port} = spec['x-checked-model'].selection;
+    const basePath = path.posix.dirname(Object.keys(spec.paths)[0]!);
+    const identity = JSON.stringify([service.namespace, service.local, port, basePath]);
+    const suffix = createHash('sha256').update(identity).digest('hex').slice(0, 16);
+    const label = service.local.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 38).replace(/^-|-$/g, '') || 'service';
+    const settings = {name: `gateway-${label}-${suffix}`, main: 'worker.ts', compatibility_date: '2026-12-01',
       ...(options.host === undefined && options.port === undefined ? {} : {dev: {ip: options.host, port: options.port}}),
       alias: {axios: './node_modules/axios/dist/node/axios.cjs'}};
     const config = {compilerOptions: {strict: true, target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler',
