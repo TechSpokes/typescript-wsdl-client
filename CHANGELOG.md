@@ -9,6 +9,8 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+- build(deps): update Node SOAP to 1.14.2 in the runtime and generated Fastify apps.
+
 - docs(streaming): update ADR-002 and retire its checkout-only plan references.
 - docs(workflow): require cleanup at task closeout and after release draft verification.
 - docs(qualification): remove references to discarded local verification output.
