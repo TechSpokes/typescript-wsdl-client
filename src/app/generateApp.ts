@@ -619,7 +619,7 @@ function generatePackageJson(appDir: string, force: boolean): void {
       fastify: "^5.12.8",
       "fastify-plugin": "^6.0.1",
       saxes: "^6.0.0",
-      soap: "^1.14.1",
+      soap: "^1.14.2",
     },
     devDependencies: {
       "@types/node": "^26.6.6",
