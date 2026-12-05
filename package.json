@@ -148,6 +148,7 @@
     "check:toolchain": "tsx scripts/check-toolchain.ts",
     "typecheck:tooling": "tsc -p test/tooling/tsconfig.json",
     "research:typecheck": "tsc -p research/tsconfig.json",
+    "research:workerd:auth": "npm run build && tsx research/workerd/verify-auth.ts",
     "typecheck:reference": "tsc -p test/conformance/reference/tsconfig.json",
     "research:test": "tsx research/reference/run.ts",
     "research:reference": "tsx research/reference/run.ts --reference-only",
