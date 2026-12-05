@@ -15,11 +15,13 @@ export interface CheckedStreamSelection {
   readonly selector: DirectOperationSelector;
   readonly path: readonly (ExpandedName | string)[];
   readonly format: 'ndjson' | 'json-array';
+  readonly completionMarker?: boolean;
   readonly recordType?: ExpandedName;
 }
 
 export interface CheckedStreamSpec extends CheckedStreamSelection {
   readonly path: readonly ExpandedName[];
+  readonly completionMarker?: true;
   readonly scope: 'full-response' | 'records-with-declared-wrapper-scope';
   readonly opaqueExclusions?: ComponentRecordProjectionSpec['opaqueExclusions'];
 }
@@ -42,6 +44,8 @@ export function planComponentStream(expected: ReconstructedComponentSource, choi
   const {contract} = expected;
   const refuse = (reason: string): never => {throw new TypeError('checked-stream:' + reason);};
   if (choice.format !== 'ndjson' && choice.format !== 'json-array') return refuse('unsupported stream format');
+  if (choice.completionMarker !== undefined && typeof choice.completionMarker !== 'boolean') return refuse('completionMarker must be boolean');
+  if (choice.completionMarker && choice.format !== 'ndjson') return refuse('completionMarker requires format ndjson');
   if (contract.binding.version !== '1.1' || contract.binding.style !== 'document' || contract.binding.use !== 'literal' || contract.pattern === 'one-way'
     || contract.headers?.length || contract.policy?.kind === 'https-transport' && (contract.policy.includeTimestamp || contract.policy.requireClientCertificate))
     return refuse('requires credential-free SOAP 1.1 document/literal request-response');
@@ -89,6 +93,7 @@ export function planComponentStream(expected: ReconstructedComponentSource, choi
     return refuse('path must match the authenticated companion record association');
   const spec = {selector: {portType: name(selected.portType), binding: name(selected.binding), operation: selected.operation},
     path: [...(outer ? [name(outer.root.element.name)] : []), ...wrappers.map(wrapper => name(wrapper.element.name)), name(element.name)], format: choice.format,
+    ...(choice.completionMarker ? {completionMarker: true as const} : {}),
     ...(recordType ? {recordType: name(recordType)} : {}), scope: outer?.spec.scope ?? 'full-response',
     ...(outer ? {opaqueExclusions: outer.spec.opaqueExclusions.map(exclusion => ({path: exclusion.path.map(name), reason: exclusion.reason}))} : {})} as const;
   return {contract, recordContract, outer, wrappers, item: element, spec};

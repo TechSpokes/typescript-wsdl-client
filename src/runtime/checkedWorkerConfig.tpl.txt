@@ -1,0 +1,55 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+
+const root = import.meta.dirname;
+const recordPath = path.resolve(root, __SOURCE_RECORD__);
+const client = fs.realpathSync(path.dirname(recordPath));
+const manifest = JSON.parse(fs.readFileSync(recordPath, 'utf8')) as {
+  version: string; resources: {file: string; digest: string}[]; runtime: {capsuleFiles: Record<string, string>};
+};
+if (manifest.version !== 'checked-source-resources-v2') throw new Error('Regenerate checked source resources');
+const modules = new Set<string>();
+function include(file: string, owner: string): void {
+  const relative = path.relative(owner, fs.realpathSync(file)).split(path.sep).join('/');
+  if (!relative || relative.startsWith('../') || relative === '..' || path.isAbsolute(relative))
+    throw new Error('Worker data module escapes its owner');
+  const name = path.relative(root, file).split(path.sep).join('/');
+  if (/[[\]{}()*?!\\]/.test(name)) throw new Error('Worker data module paths must be literal Wrangler globs: ' + name);
+  modules.add(name);
+}
+include(recordPath, root);
+include(path.resolve(root, __OPENAPI_FILE__), root);
+for (const {file, digest} of manifest.resources) {
+  if (path.posix.normalize(file) !== file || file.includes('\\\\') || !/^source\/(files|metadata)\//.test(file)) throw new Error('Expected generated source snapshot');
+  const snapshot = path.resolve(client, file);
+  include(snapshot, path.join(client, 'source', file.split('/')[1]!));
+  if (createHash('sha256').update(fs.readFileSync(snapshot)).digest('hex') !== digest) throw new Error('Stale checked source snapshot');
+}
+for (const file of Object.values(manifest.runtime.capsuleFiles)) {
+  if (!/^operations\/\d+\/contract\.json$/.test(file)) throw new Error('Expected generated operation capsule');
+  include(path.resolve(client, file), client);
+}
+interface WorkerEnvironment {
+  mtls_certificates?: {binding: string; certificate_id: string}[];
+  define?: Record<string, string>;
+}
+const settings = JSON.parse(fs.readFileSync(path.join(root, 'worker-settings.json'), 'utf8')) as WorkerEnvironment & {
+  rules?: {type: string; globs: string[]; fallthrough?: boolean}[];
+  env?: Record<string, WorkerEnvironment>;
+};
+// Certificate bindings are per environment. Only an actual mTLS declaration enables this transport.
+function defines(environment: WorkerEnvironment) {
+  const enabled = environment.mtls_certificates?.some(entry => entry.binding === 'SOAP_MTLS') ?? false;
+  return {...environment.define, WSDL_CHECKED_SOAP_MTLS: String(enabled)};
+}
+settings.define = defines(settings);
+for (const environment of Object.values(settings.env ?? {})) {
+  environment.define = defines(environment);
+}
+const {rules: configuredRules = []} = settings;
+const configuredTypes = new Set(configuredRules.map(rule => rule.type));
+// Include the checked inventory first and preserve explicitly configured Wrangler module rules.
+const rules = [{type: 'Data', globs: [...modules].sort(), fallthrough: configuredTypes.has('Data')}, ...configuredRules,
+  ...['Text', 'CompiledWasm'].filter(type => !configuredTypes.has(type)).map(type => ({type, globs: [], fallthrough: false}))];
+fs.writeFileSync(path.join(root, '.checked-wrangler.json'), JSON.stringify({...settings, find_additional_modules: true, rules}, null, 2));

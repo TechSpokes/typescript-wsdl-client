@@ -242,6 +242,8 @@ describe('component SOAP exchange through the existing dependency and native che
     const contract = await selected(policy.replace('RequireClientCertificate="false"', 'RequireClientCertificate="true"')), map = mapping(contract);
     await owned(true, reply, async server => {
       expect(await exchangeComponentSoap(contract, map, input, server.options)).toMatchObject({kind: 'unsupported', rule: 'policy requires client credentials'});
+      expect(await exchangeComponentSoap(contract, map, input, {...server.options, ca: undefined, workerClientCertificate: {kind: 'cloudflare-mtls'}}))
+        .toMatchObject({kind: 'unsupported', rule: 'invalid Worker client certificate transport'});
       expect(server.requests).toHaveLength(0);
     });
   });

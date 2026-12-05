@@ -16,6 +16,7 @@ import {generateUtils} from "./client/generateUtils.js";
 import {generateOperations} from "./client/generateOperations.js";
 import {generateCatalog} from "./compiler/generateCatalog.js";
 import {generateOpenAPI, type GenerateOpenAPIOptions} from "./openapi/generateOpenAPI.js";
+import type {GatewayTarget} from "./gateway/checkedWorker.js";
 import {generateGateway, type GenerateGatewayOptions} from "./gateway/generateGateway.js";
 import {type CompilerOptions, resolveCompilerOptions} from "./config.js";
 import {emitClientArtifacts, reportCompilationStats, reportOpenApiSuccess, success} from "./util/cli.js";
@@ -36,6 +37,7 @@ import {deriveClientName} from "./util/tools.js";
  * @property {object} [gateway] - Gateway generation configuration (optional, requires openapi and explicit versionSlug/serviceSlug)
  * @property {string} gateway.outDir - Output directory for gateway code
  * @property {string} gateway.versionSlug - Version identifier for URN generation (required)
+ * @property {GatewayTarget} [gateway.target] - Host emitted for checked gateways, defaulting to Fastify
  * @property {string} gateway.serviceSlug - Service identifier for URN generation (required)
  * @property {object} [app] - App generation configuration (optional, requires client, gateway, and openapi)
  * @property {string} app.appDir - Output directory for generated Fastify app
@@ -51,6 +53,7 @@ export interface PipelineOptions {
   compiler?: Partial<CompilerOptions>;
   openapi?: Omit<GenerateOpenAPIOptions, "wsdl" | "catalogFile" | "compiledCatalog"> & { outFile?: string };
   gateway?: Omit<GenerateGatewayOptions, "openapiFile" | "openapiDocument"> & {
+    target?: GatewayTarget;
     outDir?: string;
     versionSlug: string;
     serviceSlug: string;
@@ -104,6 +107,7 @@ export async function runGenerationPipeline(opts: PipelineOptions): Promise<{ co
     const {runCheckedPipeline} = await import('./checkedPipeline.js');
     return runCheckedPipeline(opts);
   }
+  if (opts.gateway?.target !== undefined && opts.gateway.target !== 'fastify') throw new Error('Workers gateways require --model checked-components-v1');
   if (opts.model !== undefined && opts.model !== 'legacy') {
     throw new Error('Supported generation models are legacy and checked-components-v1');
   }

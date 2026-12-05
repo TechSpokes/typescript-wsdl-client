@@ -13,6 +13,15 @@
  */
 import {Readable} from "node:stream";
 
+export const NDJSON_COMPLETION_LINE = '{"complete":true}\n';
+
+export function encodeNdjsonRecord(record: unknown, completionMarker: boolean): string {
+  const json = JSON.stringify(record);
+  if (!completionMarker) return json + "\n";
+  if (json === undefined) throw new TypeError('Checked NDJSON record must be serializable');
+  return '{"record":' + json + '}\n';
+}
+
 /**
  * Wrap an async iterable of records in a Node `Readable` stream that emits
  * NDJSON (one JSON document per line, LF-terminated). Downstream backpressure
@@ -20,13 +29,16 @@ import {Readable} from "node:stream";
  * is not called until the internal buffer has room.
  *
  * Source errors are forwarded to the returned stream's `error` event.
+ * @param records Record iterable whose successful exhaustion establishes completion.
+ * @param completionMarker Wrap record lines and append a terminal line on successful exhaustion.
  */
-export function toNdjson<T>(records: AsyncIterable<T>): Readable {
-  return Readable.from(encode(records), {objectMode: false, encoding: "utf-8"});
+export function toNdjson<T>(records: AsyncIterable<T>, completionMarker = false): Readable {
+  return Readable.from(encode(records, completionMarker), {objectMode: false, encoding: "utf-8"});
 }
 
-async function* encode<T>(records: AsyncIterable<T>): AsyncIterable<string> {
+async function* encode<T>(records: AsyncIterable<T>, completionMarker: boolean): AsyncIterable<string> {
   for await (const record of records) {
-    yield JSON.stringify(record) + "\n";
+    yield encodeNdjsonRecord(record, completionMarker);
   }
+  if (completionMarker) yield NDJSON_COMPLETION_LINE;
 }

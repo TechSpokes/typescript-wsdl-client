@@ -16,12 +16,12 @@ beforeAll(async () => {
   await writeFile(path.join(directory, 'config.json'), JSON.stringify({selectors: [selector], fileRoots: [path.dirname(source)], sourceResources: [], sourceOrigins: []}));
 });
 afterAll(async () => {if (directory) await rm(directory, {recursive: true, force: true});});
-const invoke = async (response: string, report: string, extra: string[] = []) => {
+const invoke = async (response: string, report: string, extra: string[] = [], config = 'config.json') => {
   const file = path.join(directory, `${report}.xml`);
   await writeFile(file, response);
   try {
     await execute(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'inspect-response', '--wsdl-source', source,
-      '--checked-config', path.join(directory, 'config.json'), '--operation', 'GetForecast', '--response-file', file,
+      '--checked-config', path.join(directory, config), '--operation', 'GetForecast', '--response-file', file,
       '--report', path.join(directory, report), ...extra], {timeout: 30_000, maxBuffer: 1024 * 1024});
     return 0;
   } catch (error) {return (error as {code?: number}).code;}
@@ -29,6 +29,16 @@ const invoke = async (response: string, report: string, extra: string[] = []) =>
 const soap = (complete: string) => `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><GetForecastResponse xmlns="${namespace}"><city>private-city-marker</city><temperature>7</temperature><complete>${complete}</complete></GetForecastResponse></s:Body></s:Envelope>`;
 
 describe('offline inspection command', () => {
+  it('assesses a complete SOAP text value larger than one MiB', async () => {
+    const response = soap('true').replace('private-city-marker', 'x'.repeat(2 ** 21));
+    const padding = ' '.repeat(2 ** 20);
+    const metadata = path.join(directory, 'large-metadata.json');
+    await writeFile(metadata, padding + JSON.stringify({status: 200, contentType: 'text/xml'}));
+    await writeFile(path.join(directory, 'large-config.json'), padding + await readFile(path.join(directory, 'config.json'), 'utf8'));
+    expect(await invoke(response, 'large.json', ['--response-metadata', metadata], 'large-config.json')).toBe(0);
+    const report = JSON.parse(await readFile(path.join(directory, 'large.json'), 'utf8'));
+    expect(report).toMatchObject({kind: 'conforming', response: {byteLength: Buffer.byteLength(response)}});
+  });
   it('uses conformance exit status for a valid protocol fault while reporting that it is a fault', async () => {
     const metadata = path.join(directory, 'fault-metadata.json');
     await writeFile(metadata, JSON.stringify({status: 500, contentType: 'text/xml; charset=utf-8'}));

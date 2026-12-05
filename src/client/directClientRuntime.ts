@@ -131,9 +131,9 @@ function executeClient(expectedBase64: string, input: unknown, options: Componen
 function executeClient(expectedBase64: string, input: unknown, options: ComponentClientOptions, component: true, protocol: '1.1', branches: false, oneWay: true): Promise<ComponentOneWayClientResult<Soap11FaultMetadata>>;
 function executeClient(expectedBase64: string, input: unknown, options: ComponentClientOptions, component: true, protocol: '1.2', branches: false, oneWay: true): Promise<ComponentOneWayClientResult<Soap12FaultMetadata>>;
 function executeClient(expectedBase64: string, input: unknown, options: ComponentClientOptions, component: true, protocol: '1.1',
-  branches: false, oneWay: false, streamSignal: AbortSignal): Promise<DirectClientFailure | AsyncGenerator<unknown, CheckedStreamCompletion>>;
+  branches: false, oneWay: false, streamSignal: AbortSignal, useStreamFetch: boolean): Promise<DirectClientFailure | AsyncGenerator<unknown, CheckedStreamCompletion>>;
 async function executeClient(expectedBase64: string, input: unknown, options: DirectClientOptions | ComponentClientOptions,
-  component: boolean, protocol?: '1.1' | '1.2', branches = false, oneWay = false, streamSignal?: AbortSignal):
+  component: boolean, protocol?: '1.1' | '1.2', branches = false, oneWay = false, streamSignal?: AbortSignal, useStreamFetch = false):
   Promise<ComponentBranchClientResult | ComponentOneWayClientResult | AsyncGenerator<unknown, CheckedStreamCompletion>> {
     // Constant-sized entry introspection precedes budget configuration and all reads.
     const entryFailure = (): DirectClientFailure => ({kind: 'unsupported', rule: 'data-only client options required', usage: {nodes: 0, work: 0}});
@@ -164,7 +164,7 @@ async function executeClient(expectedBase64: string, input: unknown, options: Di
     let http: HttpResponseObservation | undefined;
     const fail = (kind: DirectClientFailure['kind'], rule: string): DirectClientFailure => Object.freeze({kind, rule, ...(http ? {http} : {}), usage: Object.freeze({...budget.usage()})});
     try {
-      const optionRule = directSoapOptionsShape(options.soap, () => checkSemanticBudget(budget), component ? ['ca', 'httpResponseHeaders', 'upstream', 'headerValues', 'headerProcessors'] : []);
+      const optionRule = directSoapOptionsShape(options.soap, () => checkSemanticBudget(budget), component ? ['ca', 'httpResponseHeaders', 'upstream', 'headerValues', 'headerProcessors', 'workerClientCertificate'] : []);
       if (optionRule) return fail('unsupported', optionRule);
       if (options.soap.signal !== undefined && !(options.soap.signal instanceof AbortSignal)) return fail('unsupported', 'native AbortSignal required');
       if (options.soap.signal?.aborted) return fail('cancelled', 'cooperative-cancellation');
@@ -254,7 +254,7 @@ async function executeClient(expectedBase64: string, input: unknown, options: Di
               ? error.message : 'checked-stream-source-selection');
           }
           if (JSON.stringify(plan.spec) !== JSON.stringify(streamArtifact.stream)) return fail('incompatible-artifact', 'checked-stream-spec-mismatch');
-          return exchangeComponentStream(plan, fresh.mappings[0], input, options.soap as ComponentSoapOptions);
+          return exchangeComponentStream(plan, fresh.mappings[0], input, options.soap as ComponentSoapOptions, useStreamFetch);
         }
         result = fresh.responseBranches
           ? await exchangeComponentSoap(fresh.contract, fresh.mappings[0], input, options.soap as ComponentSoapOptions, fresh.responseProjection, protocol === '1.1', fresh.responseBranches)
@@ -304,23 +304,28 @@ async function executeClient(expectedBase64: string, input: unknown, options: Di
     }
 }
 
+function checkedStreamRuntime(useFetch: boolean) {
+  return Object.freeze({
+    version: COMPONENT_STREAM_RUNTIME_VERSION,
+    open<T>(expectedBase64: string, input: unknown, options: ComponentClientOptions & {soap: {limits?: CheckedStreamXmlLimits}},
+      version: typeof COMPONENT_STREAM_RUNTIME_VERSION): CheckedStream<T> {
+      // Inspect data descriptors without calling a proxy, getter or caller-defined signal method.
+      const soap = options && typeof options === 'object' && !types.isProxy(options)
+        ? Object.getOwnPropertyDescriptor(options, 'soap')?.value as unknown : undefined;
+      const signal = soap && typeof soap === 'object' && !types.isProxy(soap)
+        ? Object.getOwnPropertyDescriptor(soap, 'signal')?.value as unknown : undefined;
+      return checkedStream<T>(async function* (ownedSignal) {
+        if (version !== COMPONENT_STREAM_RUNTIME_VERSION) return {kind: 'incompatible-artifact', rule: 'generated-runtime-version', usage: {nodes: 0, work: 0}};
+        const prepared = await executeClient(expectedBase64, input, options, true, '1.1', false, false, ownedSignal, useFetch);
+        if ('kind' in prepared) return prepared;
+        return yield* prepared as AsyncGenerator<T, CheckedStreamCompletion>;
+      }, signal instanceof AbortSignal ? signal : undefined);
+    },
+  });
+}
+
 /** Additive runtime for the generated, source-bound checked streaming methods. */
-export const checkedComponentStreamRuntimeV1 = Object.freeze({
-  version: COMPONENT_STREAM_RUNTIME_VERSION,
-  open<T>(expectedBase64: string, input: unknown, options: ComponentClientOptions & {
-    soap: {limits?: CheckedStreamXmlLimits};
-  },
-    version: typeof COMPONENT_STREAM_RUNTIME_VERSION): CheckedStream<T> {
-    // Inspect data descriptors without calling a proxy, getter or caller-defined signal method.
-    const soap = options && typeof options === 'object' && !types.isProxy(options)
-      ? Object.getOwnPropertyDescriptor(options, 'soap')?.value as unknown : undefined;
-    const signal = soap && typeof soap === 'object' && !types.isProxy(soap)
-      ? Object.getOwnPropertyDescriptor(soap, 'signal')?.value as unknown : undefined;
-    return checkedStream<T>(async function* (ownedSignal) {
-      if (version !== COMPONENT_STREAM_RUNTIME_VERSION) return {kind: 'incompatible-artifact', rule: 'generated-runtime-version', usage: {nodes: 0, work: 0}};
-      const prepared = await executeClient(expectedBase64, input, options, true, '1.1', false, false, ownedSignal);
-      if ('kind' in prepared) return prepared;
-      return yield* prepared as AsyncGenerator<T, CheckedStreamCompletion>;
-    }, signal instanceof AbortSignal ? signal : undefined);
-  },
-});
+export const checkedComponentStreamRuntimeV1 = checkedStreamRuntime(false);
+
+/** The same checked streaming contract over native Fetch. */
+export const checkedWorkerStreamRuntimeV1 = checkedStreamRuntime(true);
