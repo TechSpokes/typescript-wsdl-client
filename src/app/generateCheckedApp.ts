@@ -22,6 +22,7 @@ export interface GenerateCheckedAppOptions {
   readonly force?: boolean;
   readonly host?: string;
   readonly port?: number;
+  readonly streaming?: boolean;
   readonly component: {
     readonly source: string;
     readonly capsules: Readonly<Record<string, string>>;
@@ -120,6 +121,7 @@ export async function generateCheckedApp(options: GenerateCheckedAppOptions): Pr
         + 'Edit worker-settings.json for Wrangler settings. The optional SOAP_ENDPOINT binding overrides the selected WSDL address. '
         + 'SOAP_UPSTREAM accepts the checked upstream profile with credential binding names. SOAP_HEADER_VALUES accepts a JSON object keyed by declared header ID. Store credentials and sensitive header values as Worker secrets. '
         + 'To present a managed client certificate, declare SOAP_MTLS in mtls_certificates with its certificate_id. The selected SOAP endpoint must use HTTPS. '
+        + (options.streaming ? 'For checked NDJSON streaming, set SOAP_ENDPOINT to the exact SOAP URL and optionally set SOAP_STREAM_OPTIONS with timeoutMs and limits. Stream operations require credential-free SOAP 1.1. ' : '')
         + 'Run npm scripts to rebuild the data module list from the current checked source manifest. GET /openapi.json lists every generated POST route.\n'};
     for (const [name, body] of Object.entries(files)) {
       const file = path.join(root, name);
@@ -178,13 +180,18 @@ Complete advanced source configurations remain supported: supply \`localSource\`
 
 The runtime reads physical sources independently and validates native requests, responses and declared faults. The selected address supplies routing intent on invocation; startup and generated tests make no business SOAP calls. HTTPS policies require verified TLS; \`caFile\` can supply a test CA without disabling certificate or hostname checks. Unsupported security requirements and capabilities refuse before dispatch. Optional \`timeoutMs\` and XML \`limits\` are caller controls; there is no implicit execution deadline or diagnostic work quota. Programmatic hosts can supply an \`AbortSignal\`.
 
-Generated defaults retain the acquired standard-library and explicit companion-source decisions. Advanced callers may provide \`standardLibraries\` and \`recordSources\` explicitly; the latter pairs each outer selector with its independent physical companion WSDL. These contexts remain separate; the companion service is never invoked. Scoped responses retain the complete companion payload and validate required schema metadata before omitting it from JSON. OpenAPI records explicit exclusions and buffered scope. Missing schema metadata is not defaulted, and no streaming behavior is implied.
+Generated defaults retain the acquired standard-library and explicit companion-source decisions. Advanced callers may provide \`standardLibraries\` and \`recordSources\` explicitly; the latter pairs each outer selector with its independent physical companion WSDL. These contexts remain separate; the companion service is never invoked. OpenAPI records delivery and validation scope, including any declared companion exclusions.
 
 ## Ownership and evidence
 
 Clients, per-operation capsules, copied source bytes, gateway files and OpenAPI are generator-owned. Server, package/configuration, this README and generated tests are consumer-owned scaffolds and are preserved unless force is selected. Optional \`capsuleFiles\` explicitly overrides per-operation artifact locations. Unknown controls and mismatched artifacts refuse.
 
 Generated tests cover health, documentation and invalid-input refusal. They do not establish independent wire behavior, record interpretation or provider/business acceptance. WSDL supplies neither credentials nor business-value oracles; use separately specified owned-service fixtures for those checks.
+`;
+  if (options.streaming) files['README.md'] += `
+## Checked streaming
+
+Set \`allowedEndpoints\` to include the exact SOAP URL, including its query if present. A stream route uses the output format declared in OpenAPI. Read to clean EOF for NDJSON or to a complete JSON array. A transport abort indicates failed delivery.
 `;
   if (component.branchSources?.length) files['README.md'] += `
 ## Application-error branches

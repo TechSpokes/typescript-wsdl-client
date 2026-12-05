@@ -18,11 +18,13 @@ import {normalizeHttpResponseHeaders, normalizeHttpResponseHeaderNames} from '..
 import {documentationComment, sourceDocumentation} from '../generation/sourceDocumentation.js';
 import {WSDL_NAMESPACE} from '../loader/orderedSyntax.js';
 import {checkedModuleLoad, checkedModulePath, hasModuleUrlDelimiters} from '../generation/checkedModulePath.js';
+import {streamArtifactCapsule, type ComponentStreamPlan} from '../compiler/componentStreamPlan.js';
 
 import {workerValidators, type GatewayTarget} from './checkedWorker.js';
 
 interface CheckedGatewayOptions {
   readonly target?: GatewayTarget;
+  readonly stream?: ComponentStreamPlan;
   readonly httpResponseHeaders?: readonly string[];
   readonly httpResponseHeaderNames?: Readonly<Record<string, string>>;
   readonly httpResponseStatusHeaderName?: string;
@@ -46,7 +48,11 @@ export async function generateComponentGateway(expected: ReconstructedComponentS
 async function generateGatewayFromReconstruction(expected: ReconstructedComponentSource, options: CheckedGatewayOptions) {
   if (options.signal?.aborted) throw new Error('Checked gateway generation cancelled');
   inspectReconstructedComponentSource(expected);
-  const capsule = {bytes: componentSourceCapsuleBytes(expected, options.signal)};
+  const nativeCapsule = componentSourceCapsuleBytes(expected, options.signal);
+  const stream = options.stream;
+  const worker = options.target === 'cloudflare-workers';
+  if (worker && stream && stream.spec.format !== 'ndjson') throw new TypeError('checked-stream: Cloudflare Workers streaming requires format ndjson');
+  const capsule = {bytes: stream ? streamArtifactCapsule(nativeCapsule, stream) : nativeCapsule};
   const branched = !!expected.responseBranches;
   const oneWay = expected.contract.pattern === 'one-way';
   const selection = normalizeHttpResponseHeaders(options.httpResponseHeaders);
@@ -57,7 +63,8 @@ async function generateGatewayFromReconstruction(expected: ReconstructedComponen
       description: 'Selected upstream values joined with comma and space after transport coalescing', schema: {type: 'string'},
     }])),
   }};
-  const runtime = oneWay ? expected.contract.binding.version === '1.2' ? 'checkedComponentRuntimeV7' : 'checkedComponentRuntimeV6'
+  const runtime = stream ? worker ? 'checkedWorkerStreamRuntimeV1' : 'checkedComponentStreamRuntimeV1'
+    : oneWay ? expected.contract.binding.version === '1.2' ? 'checkedComponentRuntimeV7' : 'checkedComponentRuntimeV6'
     : branched ? expected.contract.binding.version === '1.2' ? 'checkedComponentRuntimeV5' : 'checkedComponentRuntimeV4'
     : expected.contract.binding.version === '1.2' ? 'checkedComponentRuntimeV2' : 'checkedComponentRuntimeV3';
   if (!options.routePath.startsWith('/') || options.routePath.split('/').slice(1)
@@ -80,8 +87,13 @@ async function generateGatewayFromReconstruction(expected: ReconstructedComponen
       && !!inspectComponentValueMapping(mapping, expected.contract).applicationGroups, components, () => {
         budget.chargeWork(); check();
       });
-  const request = schema(input, 'Request'), response = oneWay ? {} : schema(output!, 'Response');
-  const documentation = {request: documented(request, input, 'Request'), response: oneWay ? {} : documented(response, output!, 'Response')};
+  const responseRole = stream ? 'StreamItem' : 'Response';
+  const request = schema(input, 'Request'), response = stream ? lowerComponentShape(stream.contract, output, responseRole, check, stream.item).schema
+    : oneWay ? {} : schema(output!, responseRole);
+  const documentation = {request: documented(request, input, 'Request'), response: oneWay ? {} : documented(response, output!, responseRole)};
+  const mediaType = stream?.spec.format === 'ndjson' ? 'application/x-ndjson' : 'application/json';
+  const responseSchema = stream?.spec.format === 'ndjson' ? {type: 'string'}
+    : stream ? {type: 'array', items: documentation.response} : documentation.response;
   const errors = expected.responseBranches ? inspectComponentResponseBranches(expected.responseBranches).errors.map((branch, index) => {
     const role = `ApplicationError_${index}`;
     const value = lowerComponentShape(branch.contract, branch.mapping, role, check).schema;
@@ -153,19 +165,22 @@ async function generateGatewayFromReconstruction(expected: ReconstructedComponen
     'x-checked-model': {model: 'checked-components-v1', scope: soap12 ? 'native-component-structured-soap12' : 'native-component-structured-soap11',
       ...(expected.contract.qualification ? {qualification: expected.contract.qualification} : {}),
       ...(expected.responseProjection
-        ? {responseProjection: {spec: expected.responseProjection.spec, delivery: 'buffered', retainedValue: 'complete-companion-payload'}} : {}),
+        ? {responseProjection: {spec: expected.responseProjection.spec, delivery: stream ? 'streamed' : 'buffered',
+          ...(stream ? {} : {retainedValue: 'complete-companion-payload'})}} : {}),
       ...(expected.responseBranches ? {responseBranches: {spec: expected.responseBranches.spec, delivery: 'buffered'}} : {}),
       documentationDialect: '2020-12', runtimeDialect: 'draft-07', jsonShapeComplete: false,
       supplementalValidation: ['native-source-compatibility', 'native-xml-scalar-and-particle'], admitted: false,
       selection: {selector: expected.contract.selector, ...expected.selection}},
     paths: {[options.routePath]: {post: {operationId: expected.contract.selector.operation,
+      ...(stream ? {'x-wsdl-tsc-stream': {...stream.spec, mediaType, itemSchema: documentation.response}} : {}),
       ...(description ? {summary, description} : {}),
       ...(expected.responseProjection
-        ? {'x-response-projection': {spec: expected.responseProjection.spec, delivery: 'buffered', retainedValue: 'complete-companion-payload'}} : {}),
+        ? {'x-response-projection': {spec: expected.responseProjection.spec, delivery: stream ? 'streamed' : 'buffered',
+          ...(stream ? {} : {retainedValue: 'complete-companion-payload'})}} : {}),
       ...(expected.responseBranches ? {'x-response-branches': {spec: expected.responseBranches.spec, delivery: 'buffered'}} : {}),
       requestBody: {required: true, content: {'application/json': {schema: documentation.request}}},
       responses: {...(oneWay ? {'202': {...observedHeaders, description: 'Complete transport acknowledgement; no application output or business-success assertion'}}
-        : {'200': {...observedHeaders, description: 'Independently validated SOAP response', content: {'application/json': {schema: documentation.response}}}}),
+        : {'200': {...observedHeaders, description: 'Independently validated SOAP response', content: {[mediaType]: {schema: responseSchema}}}}),
         '400': {description: 'Invalid HTTP request; no SOAP request is dispatched'},
         '502': {...observedHeaders, description: branched ? 'Validated application error, SOAP fault or refused upstream response' : 'SOAP fault or refused upstream response', content: {'application/json': {schema: {oneOf: [documentedFault,
           ...errors.map(error => error.documented), failureSchema]}}}},
@@ -174,6 +189,7 @@ async function generateGatewayFromReconstruction(expected: ReconstructedComponen
   };
   const clientImport = checkedModulePath(options.gatewayDir, path.join(options.clientDir, 'client.js'));
   const dynamicClient = hasModuleUrlDelimiters(clientImport);
+  const createClient = stream ? 'createStreamClient' : 'createClient';
   const literal = (value: unknown): string => JSON.stringify(value).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   const mapping = `${selection === undefined ? '' : `      if (result.http) {
         setHeader(${literal(publication.status)}, String(result.http.status));
@@ -182,11 +198,11 @@ async function generateGatewayFromReconstruction(expected: ReconstructedComponen
           if (values) setHeader(destination, values.join(', '));
         }
       }
-`}      ${oneWay ? `if (result.kind === 'soap-acknowledgement') return send(202);` : `if (result.kind === 'soap-response') {
+`}      ${stream ? '' : oneWay ? `if (result.kind === 'soap-acknowledgement') return send(202);` : `if (result.kind === 'soap-response') {
         if (!validateResponse(result.value)) return send(502, {kind: 'value-invalid', rule: 'http-response-shape'});
         return sendJson(200, result.value);
       }`}
-      if (result.kind === 'soap-header-fault') return send(502, {kind: 'soap-header-fault', rule: 'upstream declared SOAP header fault'});
+      ${stream ? '' : "if (result.kind === 'soap-header-fault') return send(502, {kind: 'soap-header-fault', rule: 'upstream declared SOAP header fault'});"}
       if (result.kind === 'soap-fault') {
         ${soap12 ? `const fault = {version: result.fault.version, code: result.fault.code, string: result.fault.string,
           subcodes: result.fault.subcodes, reasons: result.fault.reasons,
@@ -207,15 +223,14 @@ ${branched ? `      if (result.kind === 'application-error') {
 ` : ''}      const status = result.kind === 'incompatible-artifact' || result.kind === 'missing-authority' ? 500
         : result.kind === 'cancelled' ? 499 : result.phase === 'input' ? 400 : 502;
       return send(status, {kind: result.kind, rule: result.rule, ...(result.diagnostic ? {diagnostic: result.diagnostic} : {})});`;
-  const worker = options.target === 'cloudflare-workers';
   const validators = worker ? workerValidators(schemas) : undefined;
   // language=TypeScript
-  const body = worker ? `import {${runtime}} from '@techspokes/typescript-wsdl-client/runtime/checked';
-import {createClient, expectedCapsuleBase64, type Options, type Request as SoapRequest} from ${literal(clientImport)};
+  const body = worker ? `import {${runtime}${stream ? ', checkedWorkerNdjsonResponse' : ''}} from '@techspokes/typescript-wsdl-client/runtime/checked';
+import {${createClient}, expectedCapsuleBase64, type ${stream ? 'StreamOptions as Options' : 'Options'}, type Request as SoapRequest} from ${literal(clientImport)};
 import {validateRequest, validateResponse, validateFault${branched ? ', validateApplicationError' : ''}} from './validators.mjs';
 
 if (expectedCapsuleBase64 !== ${literal(Buffer.from(capsule.bytes).toString('base64'))}) throw new Error('incompatible-artifact: generated gateway/client mismatch');
-const client = createClient(${runtime});
+const client = ${createClient}(${runtime});
 export default async function handle(input: unknown, base: Options): Promise<Response> {
   const headers = new Headers();
   const sendJson = (status: number, body: unknown, type = 'application/json') => {
@@ -226,16 +241,19 @@ export default async function handle(input: unknown, base: Options): Promise<Res
     : sendJson(status, body, 'application/json; charset=utf-8');
   ${selection === undefined ? '' : 'const setHeader = (name: string, value: string) => headers.set(name, value);'}
   if (!validateRequest(input)) return send(400, {kind: 'invalid-request'});
-  const result = await client[${literal(expected.contract.selector.operation)}](input as SoapRequest,
+${stream ? `  const stream = client[${literal(expected.contract.selector.operation)}](input as SoapRequest, base);
+  const result = await checkedWorkerNdjsonResponse(stream, validateResponse);
+  if (result instanceof Response) return result;` : `  const result = await client[${literal(expected.contract.selector.operation)}](input as SoapRequest,
     {...base, soap: {...base.soap${selection === undefined ? '' : `, httpResponseHeaders: ${literal(selection)}`}}});
+`}
 ${mapping}
 }
 ` : `import type {FastifyPluginAsync} from 'fastify';
 import {Ajv} from 'ajv';
 import {types} from 'node:util';
-import {${runtime}} from '@techspokes/typescript-wsdl-client';
+import {${runtime}${stream ? ', checkedStreamResponse' : ''}} from '@techspokes/typescript-wsdl-client';
 ${dynamicClient ? `import type {Options, Request} from ${literal(clientImport)};`
-    : `import {createClient, expectedCapsuleBase64, type Options, type Request} from ${literal(clientImport)};`}
+    : `import {${createClient}, expectedCapsuleBase64, type Options, type Request} from ${literal(clientImport)};`}
 
 export interface CheckedGatewayOptions { readonly clientOptions: Options }
 // @constraints JSON parsing preserves XML names such as __proto__ as ordinary own data properties.
@@ -256,9 +274,9 @@ function dataCopy<T extends object>(value: T): T {
 }
 
 const plugin: FastifyPluginAsync<CheckedGatewayOptions> = async (fastify, options) => {${dynamicClient
-    ? `\n  const {createClient, expectedCapsuleBase64} = ${checkedModuleLoad(clientImport)};` : ''}
+    ? `\n  const {${createClient}, expectedCapsuleBase64} = ${checkedModuleLoad(clientImport)};` : ''}
   if (expectedCapsuleBase64 !== ${literal(Buffer.from(capsule.bytes).toString('base64'))}) throw new Error('incompatible-artifact: generated gateway/client mismatch; regenerate the complete project');
-  const client = createClient(${runtime});
+  const client = ${createClient}(${runtime});
   const ajv = new Ajv({coerceTypes: false, useDefaults: false, removeAdditional: false, ownProperties: true, strict: true, allErrors: true});
   const validateRequest = ajv.compile(schemas.request);
   const validateResponse = ajv.compile(schemas.response);
@@ -281,8 +299,36 @@ ${branched ? '  const validateApplicationError = ajv.compile(schemas.application
       const send = (status: number, body?: unknown) => reply.code(status).send(body);
       const sendJson = (status: number, body: unknown) => reply.code(status).type('application/json').serializer(value => JSON.stringify(value)).send(body);
       ${selection === undefined ? '' : 'const setHeader = (name: string, value: string) => reply.raw.setHeader(name, value);'}
-      const result = await client[${literal(expected.contract.selector.operation)}](request.body as Request,
+      ${stream ? 'const stream = client' : 'const result = await client'}[${literal(expected.contract.selector.operation)}](request.body as Request,
         {...base, soap: {...soap, signal${selection === undefined ? '' : `, httpResponseHeaders: ${literal(selection)}`}}});
+${stream ? `      const iterator = stream.records[Symbol.asyncIterator]();
+      const first = await iterator.next().catch(() => undefined);
+      if (first) {
+        if (!first.done && !validateResponse(first.value)) {
+          stream.cancel();
+          return reply.code(502).send({kind: 'value-invalid', rule: 'http-stream-item-shape'});
+        }
+        const records = (async function* () {
+          try {
+            if (first.done) return;
+            yield first.value;
+            while (true) {
+              const next = await iterator.next();
+              if (next.done) return;
+              if (!validateResponse(next.value)) throw new Error('http-stream-item-shape');
+              yield next.value;
+            }
+          } finally {
+            stream.cancel();
+          }
+        })();
+        reply.type(${literal(mediaType)}).send(checkedStreamResponse(${literal(stream.spec.format)}, records));
+        try { await reply; } finally { stream.cancel(); }
+        return reply;
+      }
+      const result = await stream.completion;
+      if (result.kind === 'complete') throw new Error('Missing checked stream outcome');
+` : ''}
 ${mapping}
     } finally {
       request.raw.removeListener('aborted', disconnected);
@@ -317,6 +363,7 @@ export default plugin;
 export async function generateComponentServiceGateway(expected: readonly ReconstructedComponentSource[], options: {
   clientDir: string; gatewayDir: string; openapiFile: string; basePath: string; target?: GatewayTarget; signal?: AbortSignal; emit?: boolean; httpResponseHeaders?: readonly string[];
   httpResponseHeaderNames?: Readonly<Record<string, string>>; httpResponseStatusHeaderName?: string;
+  streams?: ReadonlyMap<ReconstructedComponentSource, ComponentStreamPlan>;
 }) {
   const operations = inspectComponentSourceService(expected), routes: Record<string, string> = Object.create(null) as Record<string, string>;
   const paths: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
@@ -329,7 +376,7 @@ export async function generateComponentServiceGateway(expected: readonly Reconst
   for (const [index, operation] of operations.entries()) {
     tick(); const name = operation.contract.selector.operation, routePath = `${options.basePath}/${encodeURIComponent(name)}`;
     const result = await generateComponentGateway(operation, {clientDir: path.join(options.clientDir, 'operations', String(index)),
-      gatewayDir: path.join(options.gatewayDir, 'routes', String(index)), openapiFile: path.join(options.gatewayDir, 'routes', String(index), 'openapi.json'), routePath, target: options.target, httpResponseHeaders: options.httpResponseHeaders, httpResponseHeaderNames: options.httpResponseHeaderNames, httpResponseStatusHeaderName: options.httpResponseStatusHeaderName, signal: options.signal, emit: false});
+      gatewayDir: path.join(options.gatewayDir, 'routes', String(index)), openapiFile: path.join(options.gatewayDir, 'routes', String(index), 'openapi.json'), routePath, target: options.target, httpResponseHeaders: options.httpResponseHeaders, httpResponseHeaderNames: options.httpResponseHeaderNames, httpResponseStatusHeaderName: options.httpResponseStatusHeaderName, stream: options.streams?.get(operation), signal: options.signal, emit: false});
     emissions.push(result.emit);
     const doc = result.doc as Record<string, unknown>;
     documents.push(doc); routes[name] = routePath;
@@ -357,17 +404,20 @@ export async function generateComponentServiceGateway(expected: readonly Reconst
   const mixed = operations.some(operation => operation.responseBranches) && operations.some(operation => !operation.responseBranches);
   const hasHeaders = operations.some(operation => operation.contract.headers?.length);
   const dynamicClient = hasHeaders && hasModuleUrlDelimiters(clientImport);
+  const isStream = (index: number): boolean => options.streams?.has(operations[index]!) ?? false;
   const workerOptions = (index: number) => hasHeaders
-    ? `serviceOperationOptions(clientOptions, ${index}, ${mixed && !operations[index]!.responseBranches})`
+    ? `serviceOperationOptions(clientOptions, ${index}, ${mixed && !operations[index]!.responseBranches}${isStream(index) ? ', true' : ''})`
     : mixed && !operations[index]!.responseBranches ? 'retainedClientOptions' : 'clientOptions';
   const lines = options.target === 'cloudflare-workers' ? [
     `import {${hasHeaders ? 'serviceOperationOptions, ' : ''}type Options} from ${literal(clientImport)};`,
+    ...(options.streams?.size ? ["import {checkedWorkerStreamOptions} from '@techspokes/typescript-wsdl-client/runtime/checked';"] : []),
     ...operations.map((_, index) => `import operation_${index} from './routes/${index}/plugin.js';`),
     `export const expectedOpenApiJson = ${literal(JSON.stringify(doc))};`,
     'export function createRoutes(capsules: Readonly<Record<string, Uint8Array>>) {',
     ...names.map(name => `  if (!Object.hasOwn(capsules, ${literal(name)})) throw new Error('Missing operation capsule');`),
-    '  return new Map<string, (body: unknown, clientOptions: Options) => Promise<Response>>([',
-    ...names.map((name, index) => `    [${literal(routes[name])}, (body, clientOptions) => {\n${mixed && !hasHeaders && !operations[index]!.responseBranches ? '      const {branchSources, ...retainedClientOptions} = clientOptions;\n' : ''}      return operation_${index}(body, {...${workerOptions(index)}, capsule: capsules[${literal(name)}]!});\n    }],`),
+    '  return new Map<string, (body: unknown, clientOptions: Options, streamBinding?: unknown) => Promise<Response>>([',
+    ...names.map((name, index) => `    [${literal(routes[name])}, (body, clientOptions${isStream(index) ? ', streamBinding' : ''}) => {\n${mixed && !hasHeaders && !operations[index]!.responseBranches ? '      const {branchSources, ...retainedClientOptions} = clientOptions;\n' : ''}      const options = ${workerOptions(index)};
+      return operation_${index}(body, {...options, capsule: capsules[${literal(name)}]!${isStream(index) ? ', soap: {...options.soap, ...checkedWorkerStreamOptions(streamBinding)}' : ''}});\n    }],`),
     '  ]);', '}', '',
   ] : ["import type {FastifyPluginAsync} from 'fastify';", "import {types} from 'node:util';",
     hasHeaders && !dynamicClient ? `import {serviceOperationOptions, type Options} from ${literal(clientImport)};` : `import type {Options} from ${literal(clientImport)};`,

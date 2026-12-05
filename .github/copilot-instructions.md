@@ -84,11 +84,13 @@ Important for reasoning about paths:
 - `openapi`: defaults to `{dir-of-openapi-file}/catalog.json`.
 - `pipeline`: cascade lookup: `{client-dir}` / `{openapi-dir}` / `{gateway-dir}` / `tmp/`.
 
-Scratchpads: non-project notes may live under ad-hoc folders; treat them as scratchpads only, not as source of truth for behavior or docs.
+Use ignored scratchpads for disposable notes. Link tracked documents, tests, and comments to committed inputs or authorized hosted records for evidence and handoffs. Check local link targets with `git ls-files -- <path>` before delivery. Documented commands may create temporary output in ignored directories.
 
 ### Temporary workspace layout
 
-Place ordinary verification scratch in the current `tmp/verification/run-*` workspace. Keep the npm cache under `tmp/cache/npm/` and release example regeneration under `tmp/preflight/examples/`. Preserve explicit reference reports and release assets.
+Place ordinary verification scratch in the current `tmp/verification/run-*` workspace. Use `tmp/cache/npm/` for the checkout's npm cache and `tmp/preflight/examples/` for release example regeneration while work is active. Keep manual probes in a named task-owned directory.
+
+Before finishing a task, follow the [temporary output and recovery procedure](../docs/testing.md#temporary-output-and-recovery). Remove disposable verification output, completed handoffs kept only in scratch, and idle checkout-local caches after their last use. Preserve requested deliverables and record durable evidence at their designated locations. Verify that `tmp/` exists and that only reported paths remain for active runs, recovery, or unrelated work.
 
 Do not add implicit public CLI defaults only to satisfy this internal layout. Public examples use explicit `.generated/...` paths, while repository automation alone uses `tmp/`.
 
@@ -286,9 +288,9 @@ Examples:
 
 Choose one release-ready PR for a change approved to ship immediately when the combined scope can be reviewed and qualified together. Use separate qualification or release PRs when review, hosted controls or release sequencing require them. Follow the [candidate publication procedure](../docs/releases/README.md#candidate-publication) on either path.
 
-Prepare the complete release candidate, including `docs/releases/vX.Y.Z.md`, package versions, changelog, and root documentation index, before pushing the release PR. Complete the PR template checklist. Commit the preflight-validated tree, push the PR, and require Node 24 and Node 26 checks on its exact head before merging. Verify that merged main has the same tree and successful CI, then tag that merged commit. A different merged tree requires a newly validated candidate before tagging.
+Prepare the complete release candidate, including `docs/releases/vX.Y.Z.md`, package versions, changelog, and the documentation index, before pushing the release PR. Complete the PR template checklist. Commit the preflight-validated tree, push the PR, and require Node 24 and Node 26 checks on its exact head before merging. Verify that merged main has the same tree and successful CI, then tag that merged commit. A different merged tree requires a newly validated candidate before tagging.
 
-Agent delivery ends after the tag-triggered workflow creates and verifies the draft and its artifacts, followed by task-owned local and remote cleanup. Agents must never access GitHub through a browser, publish releases, or dispatch package publication. The maintainer signs in through their own browser and clicks Publish; that event triggers npm publication. Preserve unrelated work, contributor-owned branches, release tags, and abandonment markers during cleanup.
+Agent delivery ends after the tag-triggered workflow verifies the draft and its uploaded artifacts and the agent completes [release cleanup](../docs/releases/README.md#release-cleanup). Hand the verified draft to the maintainer with cleanup complete. The maintainer signs in through their own browser and clicks Publish, which triggers npm publication. Agents must never access GitHub through a browser, publish releases, or dispatch package publication.
 
 1. Read current package version from `package.json` and the latest dated release section in `CHANGELOG.md`.
 2. Determine the target semver bump based on `Unreleased` changes or the user's explicit target.
@@ -306,6 +308,7 @@ Agent delivery ends after the tag-triggered workflow creates and verifies the dr
 14. If preflight fails or a separate command changes tracked release files afterward, finish the fixes and rerun preflight on the new final candidate. Preflight itself fails if it changes tracked content.
 15. After preflight passes, commit the exact validated release tree without changing tracked files.
 16. Push and merge the release PR after its required checks, then tag the validated merged main commit without rerunning local preflight, CI, package validation, or skill packaging for an unchanged tree.
+17. Verify the GitHub draft and uploaded artifacts, complete release cleanup, and hand the draft to the maintainer.
 
 ### Abandoned release candidates
 
@@ -420,8 +423,8 @@ Keep `CHANGELOG.md` as the canonical version history. Write release notes as a c
 - Use `docs/concepts.md#mapping-terminology-and-naming` for shared mapping terminology and its reserved-key inventory for JSON spellings.
 - Keep internal names, generated types, JSON keys, OpenAPI descriptions and independent examples aligned; provisional names are not aliases.
 - Prefer pointers to the authoritative source over duplicating indexes across files.
-- The root README.md Documentation table is the single source of truth for the docs/ directory listing.
-- When adding, removing, or renaming documentation files, update only the root README.md Documentation table; other files should reference it rather than maintaining their own copies.
+- `docs/README.md` is the canonical documentation index. Keep the root README focused on project orientation, a first command and links to key guides.
+- When adding, removing, or renaming documentation, update `docs/README.md` and repair affected links. Link to the canonical index from other guides.
 - Store 1.0 implementation plans under `docs/roadmap/` as `v1.0-<topic>.md`; never create `docs/superpowers/`.
 - Docs updates to sections listed in `agent-skill/reference-manifest.json` automatically affect packaged fluid skill references during validation and release packaging.
 - Update evergreen files under `agent-skill/` only when stable agent workflow, architecture guidance, dependency rules, or generated-output safety rules change.

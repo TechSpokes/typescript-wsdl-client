@@ -36,7 +36,7 @@ async function generate(trial: PackedTrial, project: string, format: Format, wor
   await trial.run([trial.cli, ...args, '--openapi-format', 'json'], project);
 }
 
-async function observeHeap(runtime: Awaited<ReturnType<typeof startPackedWorker>>) {
+export async function observeHeap(runtime: Awaited<ReturnType<typeof startPackedWorker>>) {
   const inspector = await runtime.getInspectorURL();
   inspector.protocol = 'http:';
   const listing = await fetch(new URL('/json/list', inspector), {signal: AbortSignal.timeout(10_000)});

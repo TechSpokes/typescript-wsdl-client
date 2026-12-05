@@ -9,6 +9,8 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+- feat(gateway): stream checked SOAP 1.1 records as NDJSON from generated Cloudflare Workers.
+
 - fix(gateway): enable Node.js compatibility for Wrangler deployments of generated checked Workers.
 
 - feat(gateway): support an outbound Cloudflare mTLS certificate binding for generated checked Workers.
@@ -22,8 +24,28 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 - feat(gateway): generate an opt-in Cloudflare Workers host for checked component gateways.
 
 - fix(gateway): remove the Worker request-size cutoff, honor Wrangler development and module settings, and expose Fastify's native `bodyLimit` on checked hosts.
+- docs(streaming): update ADR-002 and retire its checkout-only plan references.
+- docs(workflow): require cleanup at task closeout and after release draft verification.
+- docs(qualification): remove references to discarded local verification output.
+- docs(streaming): record Escapia v1.16.0 fixture acceptance.
+
+## [1.16.0] - 2026-11-23
+
+- fix(loader): resolve hosted relative XSD imports on Windows.
+- docs(readme): clarify the SOAP integration problem, tool fit and WSDL URL setup.
+- docs(repo): refocus the README and reconcile checked streaming guidance.
+
+## [1.15.0] - 2026-11-23
+
+- test(checked): reuse cached npm dependencies during installed streaming qualification.
+- fix(checked): preserve streamed SOAP request scope, response limits, OpenAPI references and operation inspection.
+- feat(checked): stream natively validated SOAP 1.1 records through typed clients and NDJSON or JSON-array gateway routes.
+- docs(roadmap): prepare checked streaming implementation and installed qualification.
+
+## [1.14.0] - 2026-11-22
 
 - feat(checked): validate declared string attributes on elements matched directly by scoped lax wildcards.
+- feat(checked): qualify inherited lax wildcard tails.
 
 ## [1.13.0] - 2026-11-22
 

@@ -75,17 +75,22 @@ The Worker refuses the Node agent profiles `client-ssl`, `client-ssl-pfx` and `n
 
 ### Streaming and isolate memory
 
-Both checked targets reject `--stream-config` and buffer the upstream response for SOAP admission. The checked path may hold response bytes, decoded XML, mapped values and serialized JSON during one request.
+Select operations with `streams` in the checked configuration. The Workers target supports `ndjson` for credential-free SOAP 1.1 document/literal operations over HTTP(S). Fastify also supports `json-array`. The legacy `--stream-config` applies only to legacy generation. [Configure checked streaming](checked-streaming.md)
 
-An experimental Worker entry reuses the packed legacy SOAP 1.1 streaming client, record mapper and encoders. With identity encoding, both it and the generated legacy Fastify route deliver a complete record as NDJSON or a JSON array while the origin waits to send the next one. This probe uses a flat record schema. Checked streaming would need incremental SOAP validation and an explicit contract for errors after the first response byte.
+The Worker uses native Fetch and the same incremental checked decoder as Fastify. It requests identity encoding from the SOAP origin. It validates each record before emitting its NDJSON line and pulls more SOAP bytes as the caller consumes the response. A SOAP fault before the first record returns the usual JSON error. A later fault or incomplete exchange aborts the NDJSON body.
 
-On the compressible JSON-array fixture, requesting gzip preserves the final data. Fastify serves identity and flushes the first record. Local workerd serves gzip and the first complete record arrives only after the two-second origin gate opens. When the client disconnects during NDJSON, Fastify closes the upstream connection before the second record. The local Worker adapter leaves it open through the five-second observation window.
+Set `SOAP_ENDPOINT` to the exact SOAP URL for the Worker deployment. The optional JSON variable `SOAP_STREAM_OPTIONS` accepts `timeoutMs` and `limits` for streamed operations. Set an upstream inactivity timeout when a stalled exchange needs a bound even if the runtime delays disconnect notification.
 
-If the SOAP origin resets its connection after the first JSON-array record reaches the caller, both hosts have already sent HTTP `200`. The client receives an incomplete array and must handle a failed body read or an early end of stream.
+```json
+{
+  "timeoutMs": 5000,
+  "limits": {"maxRecordBytes": 262144, "maxRetainedBytes": 524288}
+}
+```
 
-The large NDJSON probe validates 2,112 records of 64 KiB of field data each and discards them as it reads them. One run on workerd `2026-12-01` transferred 138,501,886 SOAP bytes. Across 11 inspector samples, used JavaScript heap went from a 5.83 MiB baseline to a sampled maximum of 30.18 MiB, and backing storage reached 6.23 MiB.
+The Worker holds a bounded input chunk, the XML being validated, and the record being serialized. Size limits for your largest record and incomplete XML token. Concurrent requests share the isolate's 128 MB memory. Non-streamed operations still buffer their upstream responses. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/#memory) · [Streams API](https://developers.cloudflare.com/workers/runtime-apis/streams/)
 
-These samples cover one active stream and can miss peaks between observations or memory outside the JavaScript engine. Size for the largest individual record, parser and encoder queues, and simultaneous requests. Cloudflare documents 128 MB shared by all requests in an isolate and no enforced response-body size limit. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/#memory) and [Streams API](https://developers.cloudflare.com/workers/runtime-apis/streams/)
+The packed checked comparison pauses a reader, verifies that SOAP production slows, and samples each host's JavaScript heap and backing storage. The samples cover one stream at a time and may miss peaks or memory outside the JavaScript engine. [Verification commands](testing.md#running-tests)
 
 ## Component service generation
 
@@ -279,7 +284,7 @@ Each operation retains its own client and capsule; the service index and gateway
 
 ### Scoped lax wildcards
 
-Set `"qualificationScope": "lax-wildcard-operation-v1"` for a SOAP 1.2 document/literal request-response operation that uses supported `processContents="lax"` wildcards. This scope covers disjoint wildcard grammars and a single trailing element wildcard after a fixed sequence of required elements. It also covers lax attribute wildcards. Pass the original source snapshots and the usual binding and endpoint permissions.
+Set `"qualificationScope": "lax-wildcard-operation-v1"` for a SOAP 1.2 document/literal request-response operation that uses supported `processContents="lax"` wildcards. This scope covers disjoint wildcard grammars, lax attribute wildcards, and a single trailing lax element wildcard after a sequence of distinct named elements. Before the wildcard, the sequence can include inherited fields and optional singletons when its final named element is required. Pass the original source snapshots and the usual binding and endpoint permissions.
 
 Native validation checks a known wildcard declaration and its dependencies against the original graph before accepting its value. An unqualified known declaration causes refusal. Unknown elements retain their lexical content, expanded names and namespace context in the ordered `$content` form.
 
@@ -546,9 +551,13 @@ The complete older form remains supported. Instead of the concise `scope`/option
 
 The path is relative to the outer response element; `recordPath` is relative to the companion output element. Both contracts are qualified independently, including when their output QNames coincide. Configuration does not merge their declarations or contact the companion service. Native checks must establish the supported wrapper structure and unique repeated-record path. The response retains the complete companion payload, including nonrecord fields; schema metadata is validated and omitted from the HTTP value. The declared scope does not claim wildcard validity against the outer declaration universe.
 
-Scoped artifacts use a distinct version from ordinary component artifacts. Generated runtime configuration adds explicit `recordSources`, each containing the outer full `selector` and independently authorized physical `source`. Both sources and their imported bytes are freshly checked on execution; embedded artifact bytes confer no permission. These responses are buffered under caller XML limits. No incremental delivery or streaming capability is claimed.
+Scoped artifacts use a distinct version from ordinary component artifacts. Generated runtime configuration adds explicit `recordSources`, each containing the outer full `selector` and independently authorized physical `source`. Both sources and their imported bytes are freshly checked on execution. The default delivery is buffered under caller XML limits.
 
-### Independently validated application-error branches
+## Checked streaming
+
+Configure selected SOAP 1.1 document/literal operations and handle typed records, completion and cancellation. [Checked streaming guide](checked-streaming.md)
+
+## Independently validated application-error branches
 
 Add `responseBranches` only when an operation already has a scoped `recordProjections` success association and a separately authorized complete output grammar for each application error. The default single-boundary projection keeps its existing behavior. A consumer that owns one consolidated replacement grammar can continue using ordinary native choices and its own application adapter.
 

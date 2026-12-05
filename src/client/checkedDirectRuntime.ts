@@ -1,4 +1,6 @@
 import {types} from 'node:util';
+export {checkedWorkerStreamRuntimeV1} from './directClientRuntime.js';
+export {checkedWorkerNdjsonResponse, checkedWorkerStreamOptions} from './checkedWorkerStream.js';
 import {componentSoap11OneWayClientRuntime, componentSoap12OneWayClientRuntime} from './directClientRuntime.js';
 import {COMPONENT_SOAP11_ONE_WAY_CLIENT_RUNTIME_VERSION, COMPONENT_SOAP12_ONE_WAY_CLIENT_RUNTIME_VERSION} from './directClientVersion.js';
 import type {HttpResponseObservation} from '../compiler/httpResponseHeaders.js';

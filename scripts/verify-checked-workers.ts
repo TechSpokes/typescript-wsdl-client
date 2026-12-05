@@ -11,6 +11,7 @@ import {SaxesParser} from 'saxes';
 import {compareSoap12, compareWorkerMtls} from './lib/packed-workers-soap12.js';
 import {compareResponseBranches} from './lib/packed-workers-branches.js';
 import {compareStreaming} from './lib/packed-workers-streaming.js';
+import {compareCheckedWorkerStream} from './lib/packed-workers-checked-stream.js';
 import {startPackedWorker} from './lib/packed-workerd.js';
 import {runOwnedNode} from '../test/helpers/ownedNodeProcess.js';
 
@@ -30,7 +31,7 @@ const operations = ['GetForecast', 'GetOutlook', 'GetHistory'];
 const soap = 'http://schemas.xmlsoap.org/soap/envelope/', forecast = 'urn:checked:forecast';
 const fastify = path.join(consumer, 'fastify'), worker = path.join(consumer, 'worker');
 
-async function buildConsumers() {
+async function prepareTrial(): Promise<import('./lib/packed-workerd.js').PackedTrial> {
   const packed = await run([npmCli!, 'pack', '--json', '--ignore-scripts', '--pack-destination', archive], root);
   const [{filename}] = JSON.parse(packed.stdout) as [{filename: string}];
   const tarball = path.join(archive, filename);
@@ -41,6 +42,11 @@ async function buildConsumers() {
   const install = ['install', '--no-audit', '--no-fund', '--prefer-offline', tarball];
   await run([npmCli!, ...install], bootstrap);
   const cli = path.join(bootstrap, 'node_modules/@techspokes/typescript-wsdl-client/dist/cli.js');
+  return {root, consumer, cli, tarball, npmCli: npmCli!, run};
+}
+
+async function buildConsumers({cli, tarball}: import('./lib/packed-workerd.js').PackedTrial) {
+  const install = ['install', '--no-audit', '--no-fund', '--prefer-offline', tarball];
   const input = path.join(consumer, 'input');
   await cp(path.join(root, 'test/fixtures/workers'), input, {recursive: true});
   const choices = path.join(consumer, 'checked.json');
@@ -81,7 +87,6 @@ async function buildConsumers() {
   await run([npmCli!, 'run', 'typecheck'], worker);
   const built = await run([npmCli!, 'run', 'build'], worker);
   console.log(built.stdout.split(/\r?\n/).filter(line => /Total Upload/.test(line)).join('\n'));
-  return {root, consumer, cli, tarball, npmCli: npmCli!, run};
 }
 
 function elements(xml: string): string[] {
@@ -221,12 +226,16 @@ async function compareHosts() {
 }
 
 try {
-  const trial = await buildConsumers();
-  await compareWorkerMtls(trial);
-  await compareHosts();
-  await compareSoap12(trial);
-  await compareResponseBranches(trial);
-  if (!process.argv.includes('--checked-only')) await compareStreaming(trial);
+  const trial = await prepareTrial();
+  await compareCheckedWorkerStream(trial);
+  if (!process.argv.includes('--checked-stream-only')) {
+    await buildConsumers(trial);
+    await compareWorkerMtls(trial);
+    await compareHosts();
+    await compareSoap12(trial);
+    await compareResponseBranches(trial);
+    if (!process.argv.includes('--checked-only')) await compareStreaming(trial);
+  }
   assert.equal(path.dirname(consumer), temporary);
   assert.equal(path.dirname(archive), archiveRoot);
   await rm(consumer, {recursive: true, maxRetries: 5, retryDelay: 100});

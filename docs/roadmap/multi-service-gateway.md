@@ -56,13 +56,13 @@ Owned replay verified the Main success response and two captured Content records
 
 Six live read calls using the environment-provided `Test` target passed through the same native composition. These covered booking channels, companies `7007` (ABC Rentals) and `1273` (A Perfect Vacation Rental), two ABC unit descriptions, an 18-unit calendar batch and the `1273-214474` description; streamed records validated against the advertised schemas.
 
-The local reports remain under `tmp/conformance/escapia-live-2026-11-09/native-proof/`. Credentials were consumed only inside the request script, TLS verification used system trust, and array-wrapper flattening was explicitly disabled for these vendor requests. This sample qualification does not establish production availability or every operation's compatibility; deterministic repository regressions and private provider evidence remain separate.
+Credentials were consumed only inside the request script, TLS verification used system trust, and array-wrapper flattening was explicitly disabled for these vendor requests. The results above cover the sampled operations. The repository's deterministic composition regressions use owned SOAP fixtures.
 
 ## Deferred checked composition
 
 A future checked composition owner must coordinate independently qualified operation capsules without merging source, service, port or binding identity. The existing `inspectComponentSourceService` checks remain intact.
 
-Checked component responses currently document buffered delivery. Incremental checked decoding requires its own runtime design and qualification; legacy streaming success does not establish that capability.
+Single-service checked streaming shipped in v1.15.0 for selected SOAP 1.1 document/literal operations. Each checked stream retains its source, service, binding and operation identity. One-command checked multi-service generation remains deferred. [Checked streaming profile](../checked-streaming.md)
 
 ## Compatibility and service isolation
 
