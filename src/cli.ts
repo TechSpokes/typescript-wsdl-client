@@ -125,7 +125,7 @@ type CheckedHttpArguments = Partial<Record<'wsdl-source' | 'checked-config' | 'c
   'openapi-file': string; 'force-checked-files'?: boolean; 'gateway-target'?: 'fastify' | 'cloudflare-workers';
 };
 
-function assertStandaloneDiagnosticPaths(argv: CheckedHttpArguments, wsdl: string): void {
+function assertCheckedDiagnosticPaths(argv: Partial<CheckedHttpArguments>, wsdl: string): void {
   const diagnostics = [argv['checked-report'], argv['checked-draft']].filter((file): file is string => !!file);
   if (!diagnostics.length) return;
   const uri = new URL(resolveResourceUri(wsdl));
@@ -157,7 +157,7 @@ async function runCheckedStandaloneHttp(argv: CheckedHttpArguments, extras: read
   const wsdl = argv['wsdl-source'], versionSlug = argv['gateway-version-prefix'], serviceSlug = argv['gateway-service-name'];
   if (!wsdl) handleCLIError('checked-components-v1 requires --wsdl-source with the original WSDL and its imports');
   if (!versionSlug || !serviceSlug) handleCLIError('Checked HTTP stages require --gateway-version-prefix and --gateway-service-name');
-  const validatePlanPaths = () => assertStandaloneDiagnosticPaths(argv, wsdl);
+  const validatePlanPaths = () => assertCheckedDiagnosticPaths(argv, wsdl);
   validatePlanPaths();
   if (argv['force-checked-files'] && argv['checked-report']) assertStandaloneReportDestination(argv['checked-report']);
   return runCheckedGenerationCommand({...argv, 'wsdl-source': wsdl}, checkedComponents =>
@@ -1081,6 +1081,9 @@ if (rawArgs[0] === "pipeline" && !hasServicesConfig) {
       handleCLIError('Use --init-app to configure the Worker development address');
     if (pipelineArgv['init-app'] && !pipelineArgv['app-dir']) handleCLIError(`${pipelineArgv.model} requires explicit --app-dir with --init-app`);
     if (pipelineArgv['openapi-format'] && pipelineArgv['openapi-format'] !== 'json') handleCLIError(`${pipelineArgv.model} emits JSON OpenAPI only`);
+    const diagnosticPaths = {...pipelineArgv, 'app-dir': pipelineArgv['init-app'] ? pipelineArgv['app-dir'] : undefined};
+    const validatePlanPaths = () => assertCheckedDiagnosticPaths(diagnosticPaths, pipelineArgv['wsdl-source']);
+    validatePlanPaths();
     await runCheckedGenerationCommand(pipelineArgv, checkedComponents => runGenerationPipeline({
       model: 'checked-components-v1', checkedComponents,
       wsdl: pipelineArgv['wsdl-source'], catalogOut: '',
@@ -1091,7 +1094,7 @@ if (rawArgs[0] === "pipeline" && !hasServicesConfig) {
       app: pipelineArgv['init-app'] ? {appDir: pipelineArgv['app-dir'] ?? '', force: pipelineArgv['force-init'],
         host: explicitOption('app-host') ? pipelineArgv['app-host'] : undefined, port: explicitOption('app-port') ? pipelineArgv['app-port'] : undefined} : undefined,
       test: pipelineArgv['test-dir'] ? {testDir: pipelineArgv['test-dir'], force: pipelineArgv['force-test']} : undefined,
-    }));
+    }), validatePlanPaths);
   }
   if (pipelineArgv['gateway-target'] === 'cloudflare-workers') handleCLIError('Workers gateways require --model checked-components-v1');
   if (pipelineArgv['checked-config']) handleCLIError('--checked-config requires --model checked-components-v1');

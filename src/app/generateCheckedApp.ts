@@ -121,7 +121,8 @@ export async function generateCheckedApp(options: GenerateCheckedAppOptions): Pr
         + 'Edit worker-settings.json for Wrangler settings. The optional SOAP_ENDPOINT binding overrides the selected WSDL address. '
         + 'SOAP_UPSTREAM accepts the checked upstream profile with credential binding names. SOAP_HEADER_VALUES accepts a JSON object keyed by declared header ID. Store credentials and sensitive header values as Worker secrets. '
         + 'To present a managed client certificate, declare SOAP_MTLS in mtls_certificates with its certificate_id. The selected SOAP endpoint must use HTTPS. '
-        + (options.streaming ? 'For checked NDJSON streaming, set SOAP_ENDPOINT to the exact SOAP URL and optionally set SOAP_STREAM_OPTIONS with timeoutMs and limits. Stream operations require credential-free SOAP 1.1. ' : '')
+        + (options.streaming ? 'For checked NDJSON streaming, set SOAP_ENDPOINT to the exact SOAP URL and optionally set SOAP_STREAM_OPTIONS with timeoutMs and limits. Stream operations require credential-free SOAP 1.1. '
+          + 'When OpenAPI advertises `completionMarker`, require the final `{"complete":true}` line and a clean end of body. ' : '')
         + 'Run npm scripts to rebuild the data module list from the current checked source manifest. GET /openapi.json lists every generated POST route.\n'};
     for (const [name, body] of Object.entries(files)) {
       const file = path.join(root, name);
@@ -191,7 +192,7 @@ Generated tests cover health, documentation and invalid-input refusal. They do n
   if (options.streaming) files['README.md'] += `
 ## Checked streaming
 
-Set \`allowedEndpoints\` to include the exact SOAP URL, including its query if present. A stream route uses the output format declared in OpenAPI. Read to clean EOF for NDJSON or to a complete JSON array. A transport abort indicates failed delivery.
+Set \`allowedEndpoints\` to include the exact SOAP URL, including its query if present. A stream route uses the output format declared in OpenAPI. Read to clean EOF for NDJSON or to a complete JSON array. When OpenAPI advertises \`completionMarker\`, require the final \`{"complete":true}\` line as well. A transport abort indicates failed delivery.
 `;
   if (component.branchSources?.length) files['README.md'] += `
 ## Application-error branches
