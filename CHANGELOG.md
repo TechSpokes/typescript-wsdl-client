@@ -9,6 +9,8 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+- fix(gateway): enable Node.js compatibility for Wrangler deployments of generated checked Workers.
+
 - feat(gateway): support an outbound Cloudflare mTLS certificate binding for generated checked Workers.
 
 - test(research): exercise certificate-bound SOAP requests and NTLM connection reuse in local workerd.

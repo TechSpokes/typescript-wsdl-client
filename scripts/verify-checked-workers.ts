@@ -57,6 +57,7 @@ async function buildConsumers() {
       const settingsFile = path.join(project, 'worker-settings.json');
       const settings = async () => JSON.parse(await readFile(settingsFile, 'utf8')) as Record<string, unknown>;
       assert.deepEqual((await settings()).dev, {port: 3030});
+      assert.deepEqual((await settings()).compatibility_flags, ['nodejs_compat']);
       await assert.rejects(run([cli, 'pipeline', ...http, ...target, '--app-port', '3030'], consumer), /Use --init-app/);
       await run([cli, 'gateway', ...http, ...target], consumer);
       await run([cli, 'app', ...http, ...target, '--app-dir', project, '--force', '--host', '127.0.0.1'], consumer);

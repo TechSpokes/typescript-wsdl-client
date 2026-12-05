@@ -106,6 +106,7 @@ export async function generateCheckedApp(options: GenerateCheckedAppOptions): Pr
     const suffix = createHash('sha256').update(identity).digest('hex').slice(0, 16);
     const label = service.local.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 38).replace(/^-|-$/g, '') || 'service';
     const settings = {name: `gateway-${label}-${suffix}`, main: 'worker.ts', compatibility_date: '2026-12-01',
+      compatibility_flags: ['nodejs_compat'],
       ...(options.host === undefined && options.port === undefined ? {} : {dev: {ip: options.host, port: options.port}}),
       alias: {axios: './node_modules/axios/dist/node/axios.cjs'}};
     const config = {compilerOptions: {strict: true, target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler',
