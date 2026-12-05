@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<w:definitions xmlns:w="http://schemas.xmlsoap.org/wsdl/" xmlns:s="http://schemas.xmlsoap.org/wsdl/soap12/"
+  xmlns:x="http://www.w3.org/2001/XMLSchema" xmlns:t="urn:workers:exchange" targetNamespace="urn:workers:exchange"
+  xmlns:p="http://schemas.xmlsoap.org/ws/2004/09/policy" xmlns:sp="http://schemas.xmlsoap.org/ws/2005/07/securitypolicy">
+  <w:types><x:schema targetNamespace="urn:workers:exchange">
+    <x:element name="Request" type="x:string"/><x:element name="Reply" type="x:string"/>
+  </x:schema></w:types>
+  <w:message name="Input"><w:part name="body" element="t:Request"/></w:message>
+  <w:message name="Output"><w:part name="body" element="t:Reply"/></w:message>
+  <w:portType name="Exchange"><w:operation name="Query"><w:input message="t:Input"/><w:output message="t:Output"/></w:operation></w:portType>
+  <w:binding name="Certified" type="t:Exchange">
+    <p:Policy><sp:TransportBinding><p:Policy>
+      <sp:TransportToken><p:Policy><sp:HttpsToken RequireClientCertificate="true"/></p:Policy></sp:TransportToken>
+      <sp:AlgorithmSuite><p:Policy><sp:Basic256/></p:Policy></sp:AlgorithmSuite>
+      <sp:Layout><p:Policy><sp:Strict/></p:Policy></sp:Layout>
+    </p:Policy></sp:TransportBinding></p:Policy>
+    <s:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <w:operation name="Query"><s:operation soapAction="urn:query"/><w:input><s:body use="literal"/></w:input><w:output><s:body use="literal"/></w:output></w:operation>
+  </w:binding>
+  <w:service name="ExchangeService"><w:port name="Port" binding="t:Certified"><s:address location="https://127.0.0.1:1/exchange"/></w:port></w:service>
+</w:definitions>

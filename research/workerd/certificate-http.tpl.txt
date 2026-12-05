@@ -4,8 +4,8 @@ import {HttpClient as NodeSoapHttpClient} from 'soap/lib/http';
 
 // Bundled only in this experiment. Keep node-soap's envelope and the checked response decoder.
 const send: AxiosAdapter = async config => {
-  const {SOAP_ENDPOINT, SOAP_MTLS} = env;
-  if (!SOAP_MTLS || !config.url || config.url !== SOAP_ENDPOINT || new URL(config.url).protocol !== 'https:' ||
+  const {SOAP_ENDPOINT, PROBE_MTLS} = env;
+  if (!PROBE_MTLS || !config.url || config.url !== SOAP_ENDPOINT || new URL(config.url).protocol !== 'https:' ||
       config.method !== 'post' || typeof config.data !== 'string' || config.responseType !== 'arraybuffer' || config.maxRedirects !== 0)
     throw new Error('Expected the pinned HTTPS SOAP exchange');
   const headers = new Headers();
@@ -13,7 +13,7 @@ const send: AxiosAdapter = async config => {
     if (typeof value === 'string' && !['content-length', 'host', 'connection'].includes(key.toLowerCase())) headers.set(key, value);
   }
   headers.set('accept-encoding', 'identity');
-  const response = await SOAP_MTLS.fetch(config.url, {method: 'POST', headers, body: config.data, redirect: 'manual',
+  const response = await PROBE_MTLS.fetch(config.url, {method: 'POST', headers, body: config.data, redirect: 'manual',
     signal: config.signal as AbortSignal});
   const encoding = response.headers.get('content-encoding');
   if (encoding && encoding !== 'identity') {

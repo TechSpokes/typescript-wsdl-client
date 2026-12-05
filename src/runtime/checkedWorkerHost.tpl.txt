@@ -4,6 +4,9 @@ import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {createRoutes, expectedOpenApiJson} from __GATEWAY_IMPORT__;
 import {selection, type Options} from __CLIENT_IMPORT__;
+import {workerClientCertificate} from '@techspokes/typescript-wsdl-client/runtime/worker-mtls';
+
+declare const WSDL_CHECKED_SOAP_MTLS: boolean;
 
 type SourceConfig = Omit<Options, 'soap'> & {capsuleFiles?: Readonly<Record<string, string>>};
 const projectRoot = '/bundle';
@@ -57,6 +60,7 @@ export default {
         return Response.json({kind: 'unsupported', rule: 'Upstream profile requires a Node transport agent'}, {status: 500});
       // Route selection validates configured header IDs synchronously before invoking the checked client.
       return handle(body, {...sources, soap: {service: selected.service, port: selected.port, signal: request.signal,
+        ...(WSDL_CHECKED_SOAP_MTLS && {workerClientCertificate: workerClientCertificate()}),
         ...(upstream && {upstream}), ...(headerValues && {headerValues}),
         ...(endpoint === undefined ? {} : {endpoint, allowEndpoint: (url: URL) => url.href === new URL(endpoint).href})}});
     } catch {

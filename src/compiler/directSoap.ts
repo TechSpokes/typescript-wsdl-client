@@ -12,6 +12,7 @@ import {types, MIMEType} from 'node:util';
 import {WSDL} from 'soap/lib/wsdl/index.js';
 import {Client} from 'soap/lib/client.js';
 import {HttpClient} from 'soap/lib/http.js';
+import type {AxiosAdapter} from 'axios';
 import {inspectDirectOperation} from './directOperation.js';
 import type {DirectOperationContract} from './directOperation.js';
 import {createDirectValueMapping, inspectDirectValueMapping, createComponentDirectionalMapping, inspectComponentValueMapping, sameScopedQNameWords} from './directValues.js';
@@ -26,6 +27,7 @@ import {decodeComponentRecordXml, inspectComponentRecordProjection} from './comp
 import type {ComponentRecordProjection, ComponentRecordDecodedXml} from './componentRecordProjection.js';
 import {assessComponentSoapHeader, assessReceiverWrapper, ignoredSoapProcessingAttribute} from './soapHeaders.js';
 import {decodeBufferedHttpEntity, BufferedHttpEntityError} from './bufferedHttpEntity.js';
+import {fetchCertificateEntity, resolveWorkerClientCertificate} from './workerClientCertificate.js';
 import {observedSoapEntityBase} from './soapReceiverUri.js';
 import {buildUpstreamSoapRuntimeConfig, snapshotUpstreamSecurity} from '../util/upstreamSecurity.js';
 import type {SoapRuntimeConfig} from '../util/upstreamSecurity.js';
@@ -136,7 +138,10 @@ export type DirectSoapResult = DecodedSoapResult<DirectDecodedXml>;
 export type ComponentSoapResult = DecodedSoapResult<ComponentDecodedXml> | ComponentProtocolFault | SoapAcknowledgement | ComponentHeaderFaultResult;
 export type ComponentRecordSoapResult = DecodedSoapResult<ComponentDecodedXml | ComponentRecordDecodedXml> | ComponentProtocolFault | SoapAcknowledgement | ComponentHeaderFaultResult;
 export type ComponentResponseBranchesSoapResult = ComponentRecordSoapResult | ComponentApplicationErrorSoapResult;
+/** Opaque handle issued by the Workers-only certificate binding entry point. */
+export interface WorkerClientCertificate {readonly kind: 'cloudflare-mtls'}
 export interface ComponentSoapOptions extends Omit<DirectSoapOptions, 'endpoint' | 'allowEndpoint'> {
+  readonly workerClientCertificate?: WorkerClientCertificate;
   readonly headerValues?: Readonly<Record<string, unknown>>;
   readonly headerProcessors?: ComponentHeaderProcessors;
   /** Established runtime credential configuration; metadata credentials remain a separate sink. */
@@ -304,7 +309,7 @@ async function exchangeSoap<M extends DirectValueMapping | ComponentValueMapping
     check();
     // Options are a closed capability surface. Never silently discard security,
     // headers, endpoint agents, redirects, streaming or other caller extensions.
-    const optionRule = directSoapOptionsShape(options, check, profile.component ? ['ca', 'httpResponseHeaders', 'upstream', 'headerValues', 'headerProcessors'] : []);
+    const optionRule = directSoapOptionsShape(options, check, profile.component ? ['ca', 'httpResponseHeaders', 'upstream', 'headerValues', 'headerProcessors', 'workerClientCertificate'] : []);
     if (optionRule) return fail('unsupported', optionRule);
     let selection: readonly string[] | undefined;
     try {selection = profile.component ? normalizeHttpResponseHeaders(options.httpResponseHeaders) : undefined;}
@@ -342,6 +347,10 @@ async function exchangeSoap<M extends DirectValueMapping | ComponentValueMapping
       || !config.service || typeof config.service.namespace !== 'string' || !isXmlNCName(config.service.local)) return fail('unsupported', 'explicit SOAP selection');
     let endpoint: URL;
     try {endpoint = new URL(config.endpoint);} catch {return fail('unsupported', 'explicit HTTP(S) endpoint required');}
+    const certificate = options.workerClientCertificate === undefined ? undefined : resolveWorkerClientCertificate(options.workerClientCertificate);
+    if (options.workerClientCertificate !== undefined && (!certificate || endpoint.protocol !== 'https:' || config.ca !== undefined ||
+        ['client-ssl', 'client-ssl-pfx', 'ntlm'].includes(upstream?.profile ?? '')))
+      return fail('unsupported', 'invalid Worker client certificate transport');
     if (profile.component) {
       if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.hash) return fail('unsupported', 'explicit HTTP(S) endpoint required');
       if (config.ca !== undefined && (typeof config.ca !== 'string' || endpoint.protocol !== 'https:')) return fail('unsupported', 'HTTPS PEM trust anchor required');
@@ -349,7 +358,7 @@ async function exchangeSoap<M extends DirectValueMapping | ComponentValueMapping
       if (!policy) return fail('unsupported', 'component policy authority required');
       if (policy.kind === 'https-transport') {
         if (endpoint.protocol !== 'https:') return fail('unsupported', 'policy requires HTTPS');
-        if (policy.requireClientCertificate && !['client-ssl', 'client-ssl-pfx'].includes(upstream?.profile ?? '')) return fail('unsupported', 'policy requires client credentials');
+        if (policy.requireClientCertificate && !certificate && !['client-ssl', 'client-ssl-pfx'].includes(upstream?.profile ?? '')) return fail('unsupported', 'policy requires client credentials');
         if (!['Strict', 'Lax'].includes(policy.layout)) return fail('unsupported', 'message security layout capability required');
       }
       if (['client-ssl', 'client-ssl-pfx'].includes(upstream?.profile ?? '') && endpoint.protocol !== 'https:') return fail('unsupported', 'client credentials require HTTPS');
@@ -406,7 +415,7 @@ async function exchangeSoap<M extends DirectValueMapping | ComponentValueMapping
     };
     // HTTP and codec byte limits bound buffering and output copies directly.
     const ntlm = runtimeSecurity?.profile === 'ntlm';
-    agent = endpoint.protocol === 'https:' ? new HttpsAgent({keepAlive: ntlm, maxSockets: 1, rejectUnauthorized: true,
+    if (!certificate) agent = endpoint.protocol === 'https:' ? new HttpsAgent({keepAlive: ntlm, maxSockets: 1, rejectUnauthorized: true,
       ...runtimeSecurity?.tls, ...(config.ca === undefined ? {} : {ca: [config.ca,
         ...(runtimeSecurity?.tls?.ca === undefined ? [] : Array.isArray(runtimeSecurity.tls.ca) ? runtimeSecurity.tls.ca : [runtimeSecurity.tls.ca])]})}) : new Agent({keepAlive: ntlm, maxSockets: 1});
     controller = new AbortController();
@@ -452,12 +461,16 @@ async function exchangeSoap<M extends DirectValueMapping | ComponentValueMapping
           void rejected.catch(() => {});
           return rejected;
         }
+        const adapter: AxiosAdapter | undefined = certificate && (async config => {
+          const entity = await fetchCertificateEntity(certificate, url, data, headers, controller!.signal, limits.maxBytes);
+          return {config, status: entity.status, statusText: '', headers: entity.headers, data: entity.bytes};
+        });
         return super.request(url, data, (error: unknown, res: {status: number; headers: Record<string, unknown>;
           request?: {res?: {rawHeaders?: readonly string[]}}} | undefined, bytes: unknown) => {
           // Never throw through HttpClient's detached then-handler.
           try {
             // Some transports reject without a Node error code, including workerd on TLS failure.
-            if (error) hookFailure ??= profile.component && !ntlm && error instanceof Error && !('code' in error)
+            if (error) hookFailure ??= profile.component && !ntlm && error instanceof Error && !('code' in error) && !(error instanceof BufferedHttpEntityError)
               ? new Stop('transport', 'HTTP exchange failed') : error;
             else if (!res || !Buffer.isBuffer(bytes)) stop('transport', 'raw response bytes unavailable');
             else {
@@ -467,7 +480,9 @@ async function exchangeSoap<M extends DirectValueMapping | ComponentValueMapping
                 const raw = res.request?.res?.rawHeaders ?? [];
                 let count = 0;
                 for (let index = 0; index < raw.length; index += 2) {check(); if (raw[index]?.toLowerCase() === 'content-location') count++;}
-                if (count > 1 || Array.isArray(location) && location.length !== 1) stop('protocol', 'ambiguous HTTP Content-Location');
+                // Fetch combines repeated fields. A literal comma and a combined Content-Location are indistinguishable.
+                if (count > 1 || Array.isArray(location) && location.length !== 1 || certificate && typeof location === 'string' && location.includes(','))
+                  stop('protocol', 'ambiguous HTTP Content-Location');
               }
               response = {bytes, status: res.status, contentType: String(res.headers['content-type'] ?? ''), encoding: String(res.headers['content-encoding'] ?? ''),
                 ...(profile.component ? {retrievalUri: url, ...(location === undefined ? {} : {contentLocation: String(Array.isArray(location) ? location[0] : location)})} : {})};
@@ -477,7 +492,7 @@ async function exchangeSoap<M extends DirectValueMapping | ComponentValueMapping
           // No response object/data on this sentinel: node-soap cannot enter
           // xmlToObject, including its special err.response parsing path.
           callback(complete);
-        }, headers, {responseType: 'arraybuffer', decompress: false, maxRedirects: 0, maxContentLength: limits.maxBytes,
+        }, headers, {...(adapter && {adapter}), responseType: 'arraybuffer', decompress: false, maxRedirects: 0, maxContentLength: limits.maxBytes,
           maxBodyLength: limits.maxBytes, proxy: false, httpAgent: agent, httpsAgent: agent, signal: controller!.signal, timeout: config.timeoutMs,
           ...(ntlm ? {ntlm: true, username: _options.username, password: _options.password, domain: _options.domain, workstation: _options.workstation,
             validateStatus: (status: number) => status !== 401,

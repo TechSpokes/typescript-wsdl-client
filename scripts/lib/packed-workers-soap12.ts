@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID, X509Certificate} from 'node:crypto';
 import {once} from 'node:events';
-import {copyFile, mkdir, readFile, writeFile} from 'node:fs/promises';
+import {copyFile, mkdir, readFile, rename, writeFile} from 'node:fs/promises';
 import {createServer, type RequestListener, type Server} from 'node:http';
 import {createServer as createTlsServer} from 'node:https';
 import path from 'node:path';
 import {text} from 'node:stream/consumers';
 import {pathToFileURL} from 'node:url';
+import type {TLSSocket} from 'node:tls';
+import {gzipSync} from 'node:zlib';
 import type {FastifyInstance} from 'fastify';
 import {SaxesParser} from 'saxes';
 import {startPackedWorker, type PackedTrial} from './packed-workerd.js';
@@ -14,19 +16,38 @@ import {startPackedWorker, type PackedTrial} from './packed-workerd.js';
 const soap = 'http://www.w3.org/2003/05/soap-envelope', ns = 'urn:workers:exchange';
 const headerId = JSON.stringify(['input', ns, 'SecuredInput', 'session', null]);
 
-async function generate(trial: PackedTrial) {
-  const wsdl = path.join(trial.consumer, 'exchange.wsdl');
-  await copyFile(path.join(trial.root, 'test/fixtures/workers-soap12/service.wsdl'), wsdl);
-  const choices = path.join(trial.consumer, 'exchange.json');
+async function generate(trial: PackedTrial, mtls = false) {
+  const suffix = mtls ? '-mtls' : '';
+  const wsdl = path.join(trial.consumer, 'exchange' + suffix + '.wsdl');
+  await copyFile(path.join(trial.root, 'test/fixtures/workers-soap12', mtls ? 'client-certificate.wsdl' : 'service.wsdl'), wsdl);
+  const choices = path.join(trial.consumer, 'exchange' + suffix + '.json');
   await writeFile(choices, JSON.stringify({httpResponseHeaders: []}));
-  const fastify = path.join(trial.consumer, 'fastify12'), worker = path.join(trial.consumer, 'worker12');
+  const fastify = path.join(trial.consumer, 'fastify12' + suffix), worker = path.join(trial.consumer, 'worker12' + suffix);
   for (const project of [fastify, worker]) {
     await mkdir(project, {recursive: true});
     await trial.run([trial.cli, 'pipeline', '--wsdl-source', wsdl, '--model', 'checked-components-v1', '--checked-config', choices,
       '--gateway-target', project === worker ? 'cloudflare-workers' : 'fastify', '--gateway-dir', 'gateway', '--client-dir', 'client',
       '--openapi-file', 'openapi.json', '--gateway-service-name', 'exchange', '--gateway-version-prefix', 'v1', '--init-app', '--app-dir', '.'], project);
     await trial.run([trial.npmCli, 'install', '--no-audit', '--no-fund', '--prefer-offline', trial.tarball], project);
-    if (project === worker) await trial.run([trial.npmCli, 'run', 'typecheck'], project);
+    if (project === worker) {
+      if (mtls) {
+        await trial.run([trial.npmCli, 'run', 'build'], project);
+        await rename(path.join(project, 'dist'), path.join(project, 'without-mtls'));
+        const file = path.join(project, 'worker-settings.json');
+        const settings = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>;
+        const declaration = [{binding: 'SOAP_MTLS', certificate_id: '00000000-0000-4000-8000-000000000000'}];
+        await writeFile(file, JSON.stringify({...settings, mtls_certificates: declaration, define: {DEFAULT_ONLY: 'true'},
+          env: {plain: {}, secured: {mtls_certificates: declaration, define: {SECURED_ONLY: 'true'}}}}));
+        await trial.run([trial.npmCli, 'run', 'config'], project);
+        const config = JSON.parse(await readFile(path.join(project, '.checked-wrangler.json'), 'utf8')) as {
+          define: object; env: {plain: {define: object}; secured: {define: object}};
+        };
+        assert.deepEqual(config.define, {DEFAULT_ONLY: 'true', WSDL_CHECKED_SOAP_MTLS: 'true'});
+        assert.deepEqual(config.env.plain.define, {WSDL_CHECKED_SOAP_MTLS: 'false'});
+        assert.deepEqual(config.env.secured.define, {SECURED_ONLY: 'true', WSDL_CHECKED_SOAP_MTLS: 'true'});
+      }
+      await trial.run([trial.npmCli, 'run', 'typecheck'], project);
+    }
     await trial.run([trial.npmCli, 'run', 'build'], project);
   }
   return {fastify, worker};
@@ -60,6 +81,104 @@ function readEnvelope(xml: string) {
   parser.on('closetag', () => {stack.pop();});
   parser.write(xml).close();
   return elements;
+}
+
+/** Compare the packaged Worker certificate binding and Fastify PEM profile against a certificate-required WSDL. */
+export async function compareWorkerMtls(trial: PackedTrial): Promise<void> {
+  const {fastify, worker} = await generate(trial, true);
+  const {buildServer} = await import(pathToFileURL(path.join(fastify, 'dist/server.js')).href) as {
+    buildServer(config: object): Promise<FastifyInstance>;
+  };
+  const directory = path.join(trial.root, 'test/conformance/fixtures/soap/content-model');
+  const caFile = path.join(directory, 'test-cert.pem'), keyFile = path.join(directory, 'test-key.pem');
+  const cert = await readFile(caFile, 'utf8'), key = await readFile(keyFile, 'utf8');
+  const fingerprint = new X509Certificate(cert).fingerprint256;
+  const calls: string[] = [];
+  let wireError: unknown;
+  const origin = createTlsServer({key, cert, ca: cert, requestCert: true, rejectUnauthorized: true}, (req, res) => {
+    void text(req).then(xml => {
+      const peer = req.socket as TLSSocket;
+      assert(peer.authorized);
+      assert.equal(peer.getPeerCertificate().fingerprint256, fingerprint);
+      assert.equal(req.method, 'POST');
+      assert.equal(req.url, '/exchange');
+      assert.equal(req.headers['content-type'], 'application/soap+xml; charset=utf-8; action="urn:query"');
+      const tags = readEnvelope(xml);
+      assert.deepEqual(tags.map(tag => tag.name), ['{' + soap + '}Envelope', '{' + soap + '}Body', '{' + ns + '}Request']);
+      const input = tags[2]!.text;
+      calls.push(input);
+      res.setHeader('set-cookie', ['session=one', 'session=two']);
+      if (input === 'redirect') {res.writeHead(307, {location: '/must-not-follow'}).end(); return;}
+      const fault = input === 'fault';
+      const content = fault ? '<s:Fault><s:Code><s:Value>s:Receiver</s:Value></s:Code><s:Reason><s:Text xml:lang="en">Offline</s:Text></s:Reason></s:Fault>'
+        : '<e:Reply>authenticated</e:Reply>';
+      const entity = '<s:Envelope xmlns:s="' + soap + '" xmlns:e="' + ns + '"><s:Body>' + content + '</s:Body></s:Envelope>';
+      if (input === 'duplicate') res.setHeader('content-location', ['/one', '/two']);
+      if (input === 'compressed') res.setHeader('content-encoding', 'gzip');
+      res.writeHead(fault ? 500 : 200, {'content-type': 'application/soap+xml; charset=utf-8'}).end(input === 'compressed' ? gzipSync(entity) : entity);
+    }).catch(error => {wireError = error; res.writeHead(500).end();});
+  });
+  const certEnv = 'CERT_' + randomUUID().replaceAll('-', ''), keyEnv = 'KEY_' + randomUUID().replaceAll('-', '');
+  const apps: FastifyInstance[] = [], workers: Awaited<ReturnType<typeof startPackedWorker>>[] = [];
+  try {
+    const endpoint = await listen(origin, 'https');
+    const node = async (config: object) => {
+      const app = await buildServer({endpoint, ...config});
+      apps.push(app);
+      return app.listen({host: '127.0.0.1', port: 0});
+    };
+    process.env[certEnv] = caFile; process.env[keyEnv] = keyFile;
+    const upstream = {profile: 'client-ssl', certFileEnv: certEnv, keyFileEnv: keyEnv};
+    const certificateNetwork = {trustedCertificates: [cert], keypair: {certificateChain: cert, privateKey: key}};
+    const send = (host: string | URL, value = 'ping') => post(host, 'Query', value);
+    const probe = async (options: Parameters<typeof startPackedWorker>[2], url = endpoint) => {
+      const runtime = await startPackedWorker(worker, url, options);
+      try {return await send(await runtime.ready);}
+      finally {await runtime.dispose();}
+    };
+    const missing = await send(await node({caFile}));
+    assert.deepEqual(missing.body, {kind: 'unsupported', rule: 'policy requires client credentials'});
+    assert.deepEqual(await probe({bundle: 'without-mtls', certificateNetwork}), missing);
+    const misconfigured = await probe({});
+    assert.equal(misconfigured.status, 500);
+    assert.deepEqual(misconfigured.body, {kind: 'invalid-configuration', rule: 'Invalid SOAP binding configuration'});
+    const insecure = await probe({certificateNetwork}, endpoint.replace('https:', 'http:'));
+    assert.equal(insecure.status, 502);
+    assert.deepEqual(insecure.body, {kind: 'unsupported', rule: 'invalid Worker client certificate transport'});
+    const untrusted = await send(await node({upstream}));
+    assert.deepEqual(untrusted.body, {kind: 'transport', rule: 'HTTP exchange failed'});
+    assert.deepEqual(await probe({certificateNetwork: {...certificateNetwork, trustedCertificates: []}}), untrusted);
+    assert.deepEqual(await probe({certificateNetwork: {trustedCertificates: [cert]}}), untrusted);
+    assert.deepEqual(calls, []);
+    const runtime = await startPackedWorker(worker, endpoint, {certificateNetwork});
+    workers.push(runtime);
+    const control = await node({caFile, upstream}), candidate = await runtime.ready;
+    for (const input of ['ping', 'fault', 'redirect', 'duplicate', 'compressed']) {
+      const [a, b] = await Promise.all([send(control, input), send(candidate, input)]);
+      assert.ifError(wireError);
+      if (input === 'compressed') {
+        assert.equal(a.body, 'authenticated');
+        assert.equal(b.status, 502);
+        assert.deepEqual(b.body, {kind: 'unsupported', rule: 'certificate transport requires identity content encoding'});
+      } else {
+        assert.deepEqual(b, a);
+        assert.equal(a.status, input === 'ping' ? 200 : 502);
+        if (input === 'ping') assert.equal(a.body, 'authenticated');
+        if (input === 'fault') assert.equal((a.body as {fault: {string: string}}).fault.string, 'Offline');
+        if (input === 'redirect') assert.equal(a.upstream, '307');
+        if (input === 'duplicate') assert.deepEqual(a.body, {kind: 'protocol', rule: 'ambiguous HTTP Content-Location'});
+      }
+    }
+    assert.deepEqual(calls, ['ping', 'fault', 'redirect', 'duplicate', 'compressed'].flatMap(input => [input, input]));
+    console.log('Certificate-required WSDL: authenticated SOAP calls, faults, redirect refusal and missing credential controls verified against Fastify.');
+  } finally {
+    delete process.env[certEnv]; delete process.env[keyEnv];
+    try {await Promise.all([...workers.map(runtime => runtime.dispose()), ...apps.map(app => app.close())]);}
+    finally {
+      origin.closeAllConnections();
+      if (origin.listening) await new Promise<void>((resolve, reject) => origin.close(error => error ? reject(error) : resolve()));
+    }
+  }
 }
 
 /** Compares the unchanged generated hosts, with independent checks at the TLS and SOAP receiver. */

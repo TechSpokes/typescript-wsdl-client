@@ -9,6 +9,8 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+- feat(gateway): support an outbound Cloudflare mTLS certificate binding for generated checked Workers.
+
 - test(research): exercise certificate-bound SOAP requests and NTLM connection reuse in local workerd.
 
 - feat(gateway): configure checked Worker credentials and declared SOAP headers from bindings and compare packed hosts in CI.

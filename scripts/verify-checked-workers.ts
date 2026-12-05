@@ -8,7 +8,7 @@ import path from 'node:path';
 import {text} from 'node:stream/consumers';
 import {pathToFileURL} from 'node:url';
 import {SaxesParser} from 'saxes';
-import {compareSoap12} from './lib/packed-workers-soap12.js';
+import {compareSoap12, compareWorkerMtls} from './lib/packed-workers-soap12.js';
 import {compareResponseBranches} from './lib/packed-workers-branches.js';
 import {compareStreaming} from './lib/packed-workers-streaming.js';
 import {startPackedWorker} from './lib/packed-workerd.js';
@@ -221,6 +221,7 @@ async function compareHosts() {
 
 try {
   const trial = await buildConsumers();
+  await compareWorkerMtls(trial);
   await compareHosts();
   await compareSoap12(trial);
   await compareResponseBranches(trial);

@@ -27,6 +27,7 @@ export async function buildProbe(trial: PackedTrial, project: string, entry: str
 /** Runs the output of the consumer's Wrangler dry run with optional local egress trust. */
 export async function startPackedWorker(project: string, endpoint: string, options: {
   bundle?: string; configName?: string; trustedCertificate?: string; inspector?: boolean; bindings?: Record<string, unknown>;
+  certificateNetwork?: {trustedCertificates: string[]; keypair?: {certificateChain: string; privateKey: string}};
 } = {}): Promise<LocalWorker> {
   const {bundle = 'dist', configName = '.checked-wrangler.json', trustedCertificate, bindings} = options;
   const require = createRequire(path.join(project, 'package.json'));
@@ -42,6 +43,8 @@ export async function startPackedWorker(project: string, endpoint: string, optio
   const gateway = {
     name: options.inspector ? 'stream-trial' : 'gateway', compatibilityDate: config.compatibility_date,
     modulesRoot, bindings: {...bindings, SOAP_ENDPOINT: endpoint},
+    ...(options.certificateNetwork && {serviceBindings: {SOAP_MTLS: {network: {allow: ['127.0.0.1/32'],
+      tlsOptions: {trustBrowserCas: false, ...options.certificateNetwork}}}}}),
     modules: [{type: 'ESModule', path: path.join(modulesRoot, path.parse(config.main).name + '.js')},
       ...files.map(file => ({type: 'Data', path: path.join(modulesRoot, file)}))],
   };

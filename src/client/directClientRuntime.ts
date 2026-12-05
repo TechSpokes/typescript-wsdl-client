@@ -158,7 +158,7 @@ async function executeClient(expectedBase64: string, input: unknown, options: Di
     let http: HttpResponseObservation | undefined;
     const fail = (kind: DirectClientFailure['kind'], rule: string): DirectClientFailure => Object.freeze({kind, rule, ...(http ? {http} : {}), usage: Object.freeze({...budget.usage()})});
     try {
-      const optionRule = directSoapOptionsShape(options.soap, () => checkSemanticBudget(budget), component ? ['ca', 'httpResponseHeaders', 'upstream', 'headerValues', 'headerProcessors'] : []);
+      const optionRule = directSoapOptionsShape(options.soap, () => checkSemanticBudget(budget), component ? ['ca', 'httpResponseHeaders', 'upstream', 'headerValues', 'headerProcessors', 'workerClientCertificate'] : []);
       if (optionRule) return fail('unsupported', optionRule);
       if (options.soap.signal !== undefined && !(options.soap.signal instanceof AbortSignal)) return fail('unsupported', 'native AbortSignal required');
       if (options.soap.signal?.aborted) return fail('cancelled', 'cooperative-cancellation');

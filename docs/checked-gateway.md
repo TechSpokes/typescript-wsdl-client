@@ -38,6 +38,22 @@ Use `--app-host` and `--app-port` on `pipeline --init-app`, or `--host` and `--p
 
 New scaffolds derive the Wrangler deployment name from the selected WSDL service's namespace and local name, port, and REST base path. Gateways with the same identity get the same name across checkouts. Set `name` in `worker-settings.json` to deploy multiple instances of the same gateway or keep an existing deployment name. Ordinary regeneration preserves that file.
 
+### Outbound mutual TLS
+
+To present a client certificate to the SOAP service, upload the certificate and key to Cloudflare and add the returned certificate ID to the generated app's `worker-settings.json`. Use the binding name `SOAP_MTLS`. For a named Wrangler environment, add the same declaration under that environment with its own certificate ID. [Cloudflare mTLS binding setup](https://developers.cloudflare.com/workers/runtime-apis/bindings/mtls/)
+
+```json
+{
+  "mtls_certificates": [
+    {"binding": "SOAP_MTLS", "certificate_id": "<your-certificate-id>"}
+  ]
+}
+```
+
+Rebuild the Worker after changing the declaration. The resulting Worker uses the binding for every checked SOAP call to the selected HTTPS endpoint. Cloudflare holds the private key. A WSDL policy that requires a client certificate refuses dispatch when mTLS is disabled. A build with mTLS enabled returns a configuration error if its binding is missing. To upgrade an existing customized app, merge the newly generated `worker.ts` and `build-worker-config.ts` into the app and update the installed runtime.
+
+The certificate transport requests identity encoding so the checked decoder can inspect the original response bytes. A compressed upstream response is refused. For SOAP 1.2 it also refuses a comma in `Content-Location` because Fetch combines repeated fields and the checked decoder requires an unambiguous base URI.
+
 ### Packed-package comparison with Fastify
 
 `npm run verify:workers -- --checked-only` installs the tarball outside the checkout and calls both generated hosts over loopback. A separate SOAP origin checks requests. The SOAP 1.1 fixtures exercise imports, three operations, declared faults, nested repeated records with attributes, explicit nil values and application errors inside HTTP 200 responses. The SOAP 1.2 fixture checks the envelope, action media parameter and declared header on the wire.
@@ -49,12 +65,13 @@ New scaffolds derive the Wrangler deployment name from the selected WSDL service
 | Malformed SOAP XML over upstream HTTP 200 | Checked JSON `502` | Same body, status and upstream headers |
 | Untrusted certificate or HTTPS to a plain HTTP listener | Checked JSON transport `502` | Same body and status, zero origin HTTP requests |
 | Required SOAP header and bearer credential over HTTPS | Configured host sends both and returns `200` | Generated Worker sends both from bindings and returns the same JSON |
+| WSDL requires a client certificate and the origin verifies it | PEM client profile authenticates, SOAP success maps to `200` and SOAP fault to `502` | Native certificate transport presents the expected certificate and returns matching responses |
 
-The TLS comparison adds the fixture certificate to Fastify's CA configuration and to a local workerd network service. Both reject the same certificate when that trust is omitted. Production private CA connectivity and mutual TLS need separate qualification.
+The packed test configures local workerd with a native network binding and a test TLS keypair. The origin enforces client authentication and checks the peer fingerprint on each SOAP request. Omitting server trust or the client keypair prevents an HTTP request from reaching the origin. To exercise a Cloudflare-managed certificate during Wrangler development, use a remote binding. Production private CA connectivity requires separate qualification. [Cloudflare local binding support](https://developers.cloudflare.com/workers/local-development/bindings-per-env/#local-development)
 
 The generated Worker rejects a missing required SOAP header with `400`. A bearer profile whose named secret is missing produces `502` before dispatch. When the declared header is present and the auth profile is omitted or the bearer value is wrong, the SOAP origin returns `401` and the gateway returns `502`.
 
-The Worker refuses the Node agent profiles `client-ssl`, `client-ssl-pfx` and `ntlm` before dispatch. The packed credential comparison qualifies bearer authentication.
+The Worker refuses the Node agent profiles `client-ssl`, `client-ssl-pfx` and `ntlm` before dispatch. Worker NTLM remains experimental.
 
 ### Streaming and isolate memory
 

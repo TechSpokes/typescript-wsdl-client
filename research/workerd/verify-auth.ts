@@ -35,7 +35,7 @@ async function build() {
   const settingsFile = path.join(app, 'worker-settings.json');
   const settings = JSON.parse(await readFile(settingsFile, 'utf8')) as {alias: Record<string, string>};
   await writeFile(settingsFile, JSON.stringify({...settings, main: 'auth-entry.ts', vars: {NTLM_FIXTURE: '', SOAP_ENDPOINT: ''},
-    mtls_certificates: [{binding: 'SOAP_MTLS', certificate_id: '00000000-0000-4000-8000-000000000000'}],
+    mtls_certificates: [{binding: 'PROBE_MTLS', certificate_id: '00000000-0000-4000-8000-000000000000'}],
     alias: {...settings.alias, 'soap/lib/http.js': './certificate-http.ts'}}));
   const tsconfig = path.join(app, 'tsconfig.json');
   const config = JSON.parse(await readFile(tsconfig, 'utf8')) as {include: string[]};
@@ -104,7 +104,7 @@ async function verify() {
       const runtime = new Miniflare(convertV4MiniflareOptions({cf: false, host: '127.0.0.1', port: 0, compatibilityDate: '2026-12-01',
         modulesRoot: bundle, modules: [{type: 'ESModule', path: path.join(bundle, 'auth-entry.js')}, ...modules],
         bindings: {SOAP_ENDPOINT: endpoint, NTLM_FIXTURE: ntlmUrl, FIXTURE_USER: 'User', FIXTURE_PASSWORD: 'Password',
-          FIXTURE_DOMAIN: 'Domain', FIXTURE_WORKSTATION: 'Owned'}, serviceBindings: {SOAP_MTLS: {network}}}));
+          FIXTURE_DOMAIN: 'Domain', FIXTURE_WORKSTATION: 'Owned'}, serviceBindings: {PROBE_MTLS: {network}}}));
       try {
         const host = await runtime.ready;
         const reply = await fetch(new URL('/v1/exchange/Query', host), {method: 'POST', headers: {'content-type': 'application/json'},

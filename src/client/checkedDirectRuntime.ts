@@ -46,7 +46,7 @@ type ComponentOptions = Omit<Options, 'soap'> & {
   readonly namespaceLocations?: readonly {readonly namespace: string; readonly location: string}[];
   readonly standardLibraries?: readonly string[];
   readonly recordSources?: readonly {readonly selector: {readonly portType: Name; readonly binding: Name; readonly operation: string}; readonly source: string}[];
-  readonly soap: Omit<Options['soap'], 'endpoint' | 'allowEndpoint'> & Pick<ComponentSoapOptions, 'upstream' | 'headerValues' | 'headerProcessors'>
+  readonly soap: Omit<Options['soap'], 'endpoint' | 'allowEndpoint'> & Pick<ComponentSoapOptions, 'upstream' | 'headerValues' | 'headerProcessors' | 'workerClientCertificate'>
     & {readonly httpResponseHeaders?: readonly string[]; readonly ca?: string; readonly endpoint?: string; readonly allowEndpoint?: (endpoint: URL) => boolean};
 };
 type ComponentBranchOptions = ComponentOptions & {

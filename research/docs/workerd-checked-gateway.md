@@ -33,20 +33,20 @@ The [Fetch handler](../workerd/worker.tpl.txt) reads the generated WSDL snapshot
 
 ## Outbound client certificates
 
-Run `npm run research:workerd:auth` for the [authentication experiment](../workerd/verify-auth.ts). It installs the branch's tarball into a generated Workers app, type-checks it with Wrangler's binding types, and builds it with a research-only [HTTP adapter](../workerd/certificate-http.tpl.txt). The adapter sends the checked SOAP envelope using `env.SOAP_MTLS.fetch()`. The generated routes, SOAP validation and REST response mapping run normally.
+Run `npm run research:workerd:auth` for the [authentication experiment](../workerd/verify-auth.ts). It installs the branch's tarball into a generated Workers app, type-checks it with Wrangler's binding types, and builds it with a research-only [HTTP adapter](../workerd/certificate-http.tpl.txt). The adapter uses `env.PROBE_MTLS.fetch()` to preserve the original experiment independently of the generated Worker's opt-in `SOAP_MTLS` binding. The generated routes, SOAP validation and REST response mapping run normally.
 
 The local origin requires a TLS client certificate and verifies its fingerprint before accepting a SOAP request. Omitting the client keypair or removing trust in the origin each produced HTTP 502 with zero origin HTTP requests. Supplying both produced REST 200 with the JSON string `"authenticated"` after one verified SOAP 1.2 request.
 
 The local binding is a native workerd network service with a fixture keypair and trust anchor. The fixture uses the same self-signed certificate for the client and server roles. Wrangler's dry run checks the binding declaration. Cloudflare's managed certificate store requires a remote binding for a live test. [Local binding support](https://developers.cloudflare.com/workers/local-development/bindings-per-env/)
 
-### Changes needed to ship certificate bindings
+### Original qualification criteria
 
 1. Select the outbound transport explicitly in the generated Worker and bind it to the authorized HTTPS endpoint.
 2. Carry the certificate binding through checked execution so a WSDL policy requiring a client certificate can select it.
 3. Qualify redirects, cancellation, byte limits, compressed entities and duplicate response headers through Fetch.
 4. Verify the deployed binding against an origin that checks the client identity and rejects an unauthenticated connection.
 
-The adapter checks the exact endpoint, disables redirect following, forwards the cancellation signal and reads identity-encoded bytes under the checked response limit. The current policy check recognizes the Node certificate profiles. Register a real managed certificate through Wrangler's `mtls_certificates` configuration, with a binding name and certificate ID. Cloudflare documents restrictions for origins behind its proxy. [Workers mTLS binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/mtls/)
+The experimental adapter checks the exact endpoint, disables redirect following, forwards the cancellation signal and reads identity-encoded bytes under the checked response limit. The generated Worker's supported configuration and local verification are described in the [checked gateway reference](../../docs/checked-gateway.md#outbound-mutual-tls). Cloudflare documents restrictions for origins behind its proxy. [Workers mTLS binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/mtls/)
 
 ## NTLM connection ownership
 

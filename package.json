@@ -43,6 +43,10 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
+    "./runtime/worker-mtls": {
+      "types": "./dist/client/checkedWorkerMtls.d.ts",
+      "workerd": "./dist/client/checkedWorkerMtls.js"
+    },
     "./runtime/checked": {
       "types": "./dist/client/checkedDirectRuntime.d.ts",
       "default": "./dist/client/checkedDirectRuntime.js"
