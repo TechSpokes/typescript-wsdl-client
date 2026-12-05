@@ -33,6 +33,7 @@ Run `npm ci` in a clone on Node 24 or newer. Choose a focused command while edit
 | `npm run ci` | Full delivery gate |
 | `npm run ci:platform` | Platform controls, audited reference and representative installed legacy and checked consumers |
 | `npm run verify:workers` | Compare packed Fastify and workerd gateways for imports, TLS, SOAP 1.1/1.2, faults, one-way calls and credentials, then probe legacy streaming and isolate memory |
+| `npm run verify:workers -- --checked-only` | Run the Linux Node 24 CI comparison for checked gateways, including complex responses, application errors and malformed SOAP |
 | `npm run ci:platform:full` | Complete installed compatibility suite on the current OS and Node version |
 | `npm run test:reference:full` | Explicit independent reference evidence, retained under `tmp/conformance/reference/` |
 

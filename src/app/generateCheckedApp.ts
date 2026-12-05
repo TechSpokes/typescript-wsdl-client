@@ -117,6 +117,7 @@ export async function generateCheckedApp(options: GenerateCheckedAppOptions): Pr
       '.gitignore': 'node_modules/\ndist/\n.wrangler/\n.checked-wrangler.json\nworker-configuration.d.ts\n.dev.vars*\n',
       'README.md': '# Checked Workers gateway\n\nRun `npm install`, `npm run typecheck`, then `npm run dev`. Use `npm run build` for a local dry run.\n\n'
         + 'Edit worker-settings.json for Wrangler settings. The optional SOAP_ENDPOINT binding overrides the selected WSDL address. '
+        + 'SOAP_UPSTREAM accepts the checked upstream profile with credential binding names. SOAP_HEADER_VALUES accepts a JSON object keyed by declared header ID. Store credentials and sensitive header values as Worker secrets. '
         + 'Run npm scripts to rebuild the data module list from the current checked source manifest. GET /openapi.json lists every generated POST route.\n'};
     for (const [name, body] of Object.entries(files)) {
       const file = path.join(root, name);

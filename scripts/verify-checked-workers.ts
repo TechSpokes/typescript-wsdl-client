@@ -9,6 +9,7 @@ import {text} from 'node:stream/consumers';
 import {pathToFileURL} from 'node:url';
 import {SaxesParser} from 'saxes';
 import {compareSoap12} from './lib/packed-workers-soap12.js';
+import {compareResponseBranches} from './lib/packed-workers-branches.js';
 import {compareStreaming} from './lib/packed-workers-streaming.js';
 import {startPackedWorker} from './lib/packed-workerd.js';
 import {runOwnedNode} from '../test/helpers/ownedNodeProcess.js';
@@ -111,13 +112,17 @@ async function compareHosts() {
       const operation = operations.find(name => request.headers.soapaction === '"urn:checked:' + name + '"');
       assert(operation, 'Unexpected SOAPAction');
       const fault = observed.includes('FaultCity');
+      const reports = observed.includes('Stations')
+        ? '<f:report id="A"><f:station>North</f:station></f:report><f:report id="B" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="true"/>'
+        : '';
       const payload = fault
         ? '<s:Fault><faultcode>s:Server</faultcode><faultstring>Unknown city</faultstring><detail><f:ForecastFault><f:code>' +
           operation + '</f:code><f:message>No forecast</f:message></f:ForecastFault></detail></s:Fault>'
         : '<f:' + operation + 'Response><f:city>Paris</f:city><f:temperature>' + (operations.indexOf(operation) + 10) +
-          '</f:temperature><f:complete>true</f:complete></f:' + operation + 'Response>';
+          '</f:temperature><f:complete>true</f:complete>' + reports + '</f:' + operation + 'Response>';
       response.writeHead(fault ? 500 : 200, {'Content-Type': 'text/xml; charset=utf-8', 'x-forecast-id': operation});
-      response.end('<s:Envelope xmlns:s="' + soap + '" xmlns:f="' + forecast + '"><s:Body>' + payload + '</s:Body></s:Envelope>');
+      response.end('<s:Envelope xmlns:s="' + soap + '" xmlns:f="' + forecast + '"><s:Body>' + payload +
+        (observed.includes('Malformed') ? '</s:Envelope>' : '</s:Body></s:Envelope>'));
     }).catch(error => {receiveError = error; response.writeHead(500).end();});
   });
   origin.listen(0, '127.0.0.1');
@@ -152,7 +157,7 @@ async function compareHosts() {
         const expected = {status: fault ? 502 : 200, upstream: fault ? '500' : '200', forecastId: operation,
           type: 'application/json', body: fault
           ? {fault: {name: 'ForecastError', code: {namespace: soap, local: 'Server'}, string: 'Unknown city'}, value: {code: operation, message: 'No forecast'}}
-          : {city: 'Paris', temperature: [index + 10], complete: true}};
+          : {city: 'Paris', temperature: [index + 10], complete: true, report: []}};
         const before = calls.length;
         const [nodeResult, workerResult] = await Promise.all(hosts.map(host => request(host, route, {city, days: 2})));
         assert.deepEqual(nodeResult, expected, 'Fastify ' + route);
@@ -164,6 +169,25 @@ async function compareHosts() {
         console.log(operation + ' ' + (fault ? 'declared fault' : 'success') + ' matched HTTP ' + expected.status);
       }
     }
+    for (const city of ['Stations', 'Malformed']) {
+      const before = calls.length;
+      const [control, candidate] = await Promise.all(hosts.map(host => request(host, '/v1/weather/GetForecast', {city, days: 2})));
+      assert.deepEqual(candidate, control);
+      assert.equal(control!.upstream, '200');
+      assert.equal(control!.forecastId, 'GetForecast');
+      if (city === 'Stations') {
+        assert.equal(control!.status, 200);
+        assert.deepEqual(control!.body, {city: 'Paris', temperature: [10], complete: true,
+          report: [{id: 'A', station: 'North'}, {id: 'B', $nil: true}]});
+      } else {
+        assert.equal(control!.status, 502);
+        assert.match(control!.type ?? '', /^application\/json/);
+        assert.deepEqual(control!.body, {kind: 'xml-invalid', rule: 'Malformed XML or unresolved entity reference'});
+      }
+      assert.ifError(receiveError);
+      assert.deepEqual(calls.slice(before).map(call => call.elements.includes(city)), [true, true]);
+    }
+    console.log('Both hosts preserved nested, repeated and nil records and returned the same checked error for malformed XML.');
     const before = calls.length;
     for (const host of hosts) assert.equal((await request(host, '/v1/weather/GetForecast', {city: 'Paris', days: 8})).status, 400);
     assert.equal(calls.length, before);
@@ -179,7 +203,7 @@ async function compareHosts() {
     for (const host of [configuredNode, await runtime.ready]) {
       const result = await request(host, route, large);
       assert.equal(result.status, 200);
-      assert.deepEqual(result.body, {city: 'Paris', temperature: [10], complete: true});
+      assert.deepEqual(result.body, {city: 'Paris', temperature: [10], complete: true, report: []});
       assert.ifError(receiveError);
       assert(calls.at(-1)?.elements.includes(city), 'Origin must receive the complete 2 MiB city field');
     }
@@ -199,7 +223,8 @@ try {
   const trial = await buildConsumers();
   await compareHosts();
   await compareSoap12(trial);
-  await compareStreaming(trial);
+  await compareResponseBranches(trial);
+  if (!process.argv.includes('--checked-only')) await compareStreaming(trial);
   assert.equal(path.dirname(consumer), temporary);
   assert.equal(path.dirname(archive), archiveRoot);
   await rm(consumer, {recursive: true, maxRetries: 5, retryDelay: 100});

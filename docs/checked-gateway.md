@@ -20,6 +20,16 @@ npm run dev
 
 `build` produces a local Wrangler deployment bundle. `dev` serves the Worker locally. Edit `worker-settings.json` for Wrangler configuration. To override the selected WSDL address during development, set `SOAP_ENDPOINT` in the app's `.dev.vars`. The scaffold reads that binding per request. Use `GET /openapi.json` to see the generated POST routes.
 
+Set `vars.SOAP_UPSTREAM` in `worker-settings.json` to a checked upstream configuration such as `{"profile":"bearer","tokenEnv":"EXCHANGE_TOKEN"}`. Store the bearer value in the Worker secret named `EXCHANGE_TOKEN`. Set `SOAP_HEADER_VALUES` to a JSON object keyed by the exact declaration IDs in the generated client's `RequestHeaders` type. The value for each ID uses that header's generated JSON shape.
+
+Both bindings accept a Wrangler JSON variable or a secret containing JSON text. For example, the SOAP 1.2 fixture's `SOAP_HEADER_VALUES` secret has the following shape.
+
+```json
+{"[\"input\",\"urn:workers:exchange\",\"SecuredInput\",\"session\",null]":"example-session"}
+```
+
+Use the generated app's `.dev.vars` for local secrets. After running `npm run config`, set deployed secrets with `npx wrangler secret put EXCHANGE_TOKEN --config .checked-wrangler.json` and `npx wrangler secret put SOAP_HEADER_VALUES --config .checked-wrangler.json`. Credentials apply to the selected upstream service. The gateway sends each declared SOAP header only on operations that use it.
+
 Each build reads the generated source inventory and includes its WSDL/XSD snapshots, operation capsules and OpenAPI as data modules. The Worker reads those bytes from `/bundle` and checks their ownership and digests. The Node generator compiles the JSON validators ahead of time. The scaffold pins the Wrangler compatibility date and the Axios Node adapter used by the checked SOAP transport.
 
 The Worker buffers incoming JSON under the deployment's request and memory limits. The Fastify host uses Fastify's default request size limit of 1 MiB. Set `bodyLimit` in bytes in the file selected by `CHECKED_GATEWAY_CONFIG` or pass it to `buildServer` to choose a different Fastify limit.
@@ -30,18 +40,21 @@ New scaffolds derive the Wrangler deployment name from the selected WSDL service
 
 ### Packed-package comparison with Fastify
 
-`npm run verify:workers` installs the tarball outside the checkout and calls both generated hosts over loopback. A separate SOAP origin checks the requests. The SOAP 1.1 fixture exercises WSDL and XSD imports, three operations and declared faults. The SOAP 1.2 fixture checks the envelope, action media parameter and declared header on the wire.
+`npm run verify:workers -- --checked-only` installs the tarball outside the checkout and calls both generated hosts over loopback. A separate SOAP origin checks requests. The SOAP 1.1 fixtures exercise imports, three operations, declared faults, nested repeated records with attributes, explicit nil values and application errors inside HTTP 200 responses. The SOAP 1.2 fixture checks the envelope, action media parameter and declared header on the wire.
 
 | Scenario | Checked Fastify | Checked Worker in local workerd |
 | --- | --- | --- |
 | SOAP 1.2 success or SOAP fault over HTTP or trusted HTTPS | JSON `200` or fault `502` | Same body, status and selected upstream status |
 | One-way HTTP `202` acknowledgement | Empty body maps to empty `202`, nonempty body to protocol `502` | Same |
-| Untrusted private HTTPS certificate | Checked JSON transport `502` | Plain-text `500` from local workerd |
-| Required SOAP header and bearer credential over HTTPS | Configured host sends both and returns `200` | Stock entry returns `400` before dispatch |
+| Malformed SOAP XML over upstream HTTP 200 | Checked JSON `502` | Same body, status and upstream headers |
+| Untrusted certificate or HTTPS to a plain HTTP listener | Checked JSON transport `502` | Same body and status, zero origin HTTP requests |
+| Required SOAP header and bearer credential over HTTPS | Configured host sends both and returns `200` | Generated Worker sends both from bindings and returns the same JSON |
 
 The TLS comparison adds the fixture certificate to Fastify's CA configuration and to a local workerd network service. Both reject the same certificate when that trust is omitted. Production private CA connectivity and mutual TLS need separate qualification.
 
-The generated Worker entry reads `SOAP_ENDPOINT`. For the secured operation, a test entry explicitly supplies the checked route's bearer profile and declared header value from Worker bindings. The origin receives both and returns success. With the wrong bearer the origin returns `401`, which the route maps to `502`.
+The generated Worker rejects a missing required SOAP header with `400`. A bearer profile whose named secret is missing produces `502` before dispatch. When the declared header is present and the auth profile is omitted or the bearer value is wrong, the SOAP origin returns `401` and the gateway returns `502`.
+
+The Worker refuses the Node agent profiles `client-ssl`, `client-ssl-pfx` and `ntlm` before dispatch. The packed credential comparison qualifies bearer authentication.
 
 ### Streaming and isolate memory
 

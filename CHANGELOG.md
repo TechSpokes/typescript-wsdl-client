@@ -9,6 +9,8 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+- feat(gateway): configure checked Worker credentials and declared SOAP headers from bindings and compare packed hosts in CI.
+
 - fix(checked): inspect saved SOAP responses above 1 MiB and derive Worker deployment names from the service, port and REST base path.
 
 - feat(gateway): generate an opt-in Cloudflare Workers host for checked component gateways.

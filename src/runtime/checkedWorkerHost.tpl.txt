@@ -25,8 +25,17 @@ async function readJson(request: Request): Promise<unknown> {
   return JSON.parse(json + decoder.decode()) as unknown;
 }
 
+// Wrangler JSON vars arrive as objects. Secret bindings carry the same JSON as text.
+function bindingRecord(binding: unknown): Record<string, unknown> | undefined {
+  if (binding === undefined) return undefined;
+  const value: unknown = typeof binding === 'string' ? JSON.parse(binding) : binding;
+  if (!value || typeof value !== 'object' || ![null, Object.prototype].includes(Object.getPrototypeOf(value)))
+    throw new TypeError('Expected a JSON object binding');
+  return value as Record<string, unknown>;
+}
+
 export default {
-  async fetch(request: Request, env: {SOAP_ENDPOINT?: string}): Promise<Response> {
+  async fetch(request: Request, env: {SOAP_ENDPOINT?: string; SOAP_UPSTREAM?: unknown; SOAP_HEADER_VALUES?: unknown}): Promise<Response> {
     const route = new URL(request.url).pathname;
     if (request.method === 'GET' && route === '/health') return Response.json({status: 'ok'});
     if (request.method === 'GET' && route === '/openapi.json') return Response.json(spec);
@@ -40,7 +49,18 @@ export default {
       return Response.json({kind: 'invalid-request'}, {status: 400});
     }
     const endpoint = env.SOAP_ENDPOINT;
-    return handle(body, {...sources, soap: {service: selected.service, port: selected.port, signal: request.signal,
-      ...(endpoint === undefined ? {} : {endpoint, allowEndpoint: (url: URL) => url.href === new URL(endpoint).href})}});
+    try {
+      const upstream = bindingRecord(env.SOAP_UPSTREAM);
+      // The service router checks declaration IDs and the selected XML encoder checks each value.
+      const headerValues = bindingRecord(env.SOAP_HEADER_VALUES) as Options['soap']['headerValues'];
+      if (upstream && ['client-ssl', 'client-ssl-pfx', 'ntlm'].some(profile => profile === upstream.profile))
+        return Response.json({kind: 'unsupported', rule: 'Upstream profile requires a Node transport agent'}, {status: 500});
+      // Route selection validates configured header IDs synchronously before invoking the checked client.
+      return handle(body, {...sources, soap: {service: selected.service, port: selected.port, signal: request.signal,
+        ...(upstream && {upstream}), ...(headerValues && {headerValues}),
+        ...(endpoint === undefined ? {} : {endpoint, allowEndpoint: (url: URL) => url.href === new URL(endpoint).href})}});
+    } catch {
+      return Response.json({kind: 'invalid-configuration', rule: 'Invalid SOAP binding configuration'}, {status: 500});
+    }
   },
 };

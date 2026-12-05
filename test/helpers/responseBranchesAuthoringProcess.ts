@@ -16,11 +16,14 @@ const selector = (namespace: string) => ({portType: name(namespace, 'PortType'),
 const outerSelector = selector('urn:test:outer');
 const resources = ['error.wsdl', 'payload.xsd'].map(file => ({uri: pathToFileURL(path.join(inputs, file)).href,
   digest: createHash('sha256').update(before.get(file)!).digest('hex')}));
-for (const [mode, file] of [['soap11', 'outer.wsdl'], ['soap12', 'outer12.wsdl'], ['mixed', 'outer-mixed.wsdl']] as const) {
+const workerPair = process.argv.includes('--worker-pair');
+const projects = workerPair ? [['soap11', 'outer.wsdl'], ['worker11', 'outer.wsdl']] as const
+  : [['soap11', 'outer.wsdl'], ['soap12', 'outer12.wsdl'], ['mixed', 'outer-mixed.wsdl']] as const;
+for (const [mode, file] of projects) {
   const project = path.join(root, mode);
   await runGenerationPipeline({wsdl: path.join(inputs, file), model: 'checked-components-v1', checkedComponents: {
     httpResponseHeaders: ['X-RateLimit-Limit', 'x-ratelimit-remaining', 'X-RateLimit-Window'],
-    ...(mode === 'soap11' ? {} : {httpResponseHeaderNames: {'x-ratelimit-limit': 'RateLimit-Limit'}, httpResponseStatusHeaderName: 'X-Provider-Status'}),
+    ...(mode === 'soap12' || mode === 'mixed' ? {httpResponseHeaderNames: {'x-ratelimit-limit': 'RateLimit-Limit'}, httpResponseStatusHeaderName: 'X-Provider-Status'} : {}),
     selectors: [outerSelector, ...(mode === 'mixed' ? ['Ordinary', 'Notify'].map(operation => ({...outerSelector, operation})) : [])],
     service: name('urn:test:outer', 'Service'), port: 'Port',
     fileRoots: [inputs], sourceResources: [{uri: pathToFileURL(path.join(inputs, 'payload.xsd')).href,
@@ -32,7 +35,8 @@ for (const [mode, file] of [['soap11', 'outer.wsdl'], ['soap12', 'outer12.wsdl']
       path: [name('', 'Wrapper'), name('', 'Response'), name('urn:test:payload', 'ApplicationError')], resources,
     }]}],
   }, clientOutDir: path.join(project, 'client'), openapi: {outFile: path.join(project, 'openapi.json')},
-  gateway: {outDir: path.join(project, 'gateway'), versionSlug: 'v1', serviceSlug: 'branches'}, app: {appDir: project}});
+  gateway: {outDir: path.join(project, 'gateway'), versionSlug: 'v1', serviceSlug: 'branches',
+    ...(mode === 'worker11' ? {target: 'cloudflare-workers'} : {})}, app: {appDir: project}});
   const document = JSON.parse(await readFile(path.join(project, 'openapi.json'), 'utf8')) as {
     paths: Record<string, {post: {responses: Record<string, unknown>}}>;
   };
@@ -57,4 +61,4 @@ export function applicationError(result: Result): number | undefined {
 `);
 }
 for (const [file, bytes] of before) assert.deepEqual(await readFile(path.join(inputs, file)), bytes);
-process.stdout.write(JSON.stringify({kind: 'response-branches-authored', originalBytesPreserved: true, soapVersions: 2}) + '\n');
+process.stdout.write(JSON.stringify({kind: 'response-branches-authored', originalBytesPreserved: true, soapVersions: workerPair ? 1 : 2}) + '\n');

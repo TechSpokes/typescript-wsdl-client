@@ -26,7 +26,7 @@ export async function buildProbe(trial: PackedTrial, project: string, entry: str
 
 /** Runs the output of the consumer's Wrangler dry run with optional local egress trust. */
 export async function startPackedWorker(project: string, endpoint: string, options: {
-  bundle?: string; configName?: string; trustedCertificate?: string; inspector?: boolean; bindings?: Record<string, string>;
+  bundle?: string; configName?: string; trustedCertificate?: string; inspector?: boolean; bindings?: Record<string, unknown>;
 } = {}): Promise<LocalWorker> {
   const {bundle = 'dist', configName = '.checked-wrangler.json', trustedCertificate, bindings} = options;
   const require = createRequire(path.join(project, 'package.json'));

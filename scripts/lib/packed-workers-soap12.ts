@@ -9,7 +9,7 @@ import {text} from 'node:stream/consumers';
 import {pathToFileURL} from 'node:url';
 import type {FastifyInstance} from 'fastify';
 import {SaxesParser} from 'saxes';
-import {buildProbe, startPackedWorker, type PackedTrial} from './packed-workerd.js';
+import {startPackedWorker, type PackedTrial} from './packed-workerd.js';
 
 const soap = 'http://www.w3.org/2003/05/soap-envelope', ns = 'urn:workers:exchange';
 const headerId = JSON.stringify(['input', ns, 'SecuredInput', 'session', null]);
@@ -29,10 +29,6 @@ async function generate(trial: PackedTrial) {
     if (project === worker) await trial.run([trial.npmCli, 'run', 'typecheck'], project);
     await trial.run([trial.npmCli, 'run', 'build'], project);
   }
-  await copyFile(path.join(trial.root, 'test/fixtures/workers-soap12/secured-entry.tpl.txt'), path.join(worker, 'secured-entry.ts'));
-  const config = JSON.parse(await readFile(path.join(worker, '.checked-wrangler.json'), 'utf8')) as Record<string, unknown>;
-  await writeFile(path.join(worker, 'secured-wrangler.json'), JSON.stringify({...config, main: 'secured-entry.ts'}));
-  await buildProbe(trial, worker, 'secured-entry', 'secured-wrangler.json', 'secured-dist');
   return {fastify, worker};
 }
 
@@ -69,7 +65,7 @@ function readEnvelope(xml: string) {
 /** Compares the unchanged generated hosts, with independent checks at the TLS and SOAP receiver. */
 export async function compareSoap12(trial: PackedTrial): Promise<void> {
   const {fastify, worker} = await generate(trial);
-  console.log('Built packed SOAP 1.2 controls and the test credential adapter.');
+  console.log('Built generated SOAP 1.2 hosts from the packed package.');
   const {buildServer} = await import(pathToFileURL(path.join(fastify, 'dist/server.js')).href) as {
     buildServer(config: object): Promise<FastifyInstance>;
   };
@@ -120,25 +116,22 @@ export async function compareSoap12(trial: PackedTrial): Promise<void> {
     apps.push(app);
     return app.listen({host: '127.0.0.1', port: 0});
   };
-  const isolate = async (endpoint: string, trust?: string, adapter = false, credential: string = token) => {
-    const runtime = await startPackedWorker(worker, endpoint, {trustedCertificate: trust,
-      ...(adapter ? {bundle: 'secured-dist', configName: 'secured-wrangler.json'} : {}),
-      bindings: {TRIAL_SESSION: sessionValue, TRIAL_BEARER: credential}});
+  const isolate = async (endpoint: string, trust?: string) => {
+    const runtime = await startPackedWorker(worker, endpoint, {trustedCertificate: trust});
     workers.push(runtime);
     return runtime.ready;
   };
   try {
     const clear = await listen(http, 'http'), secure = await listen(https, 'https');
-    const refusedNode = await post(await node(secure), 'Query', 'ping');
-    assert.deepEqual(refusedNode, {status: 502, type: 'application/json; charset=utf-8', upstream: null,
-      body: {kind: 'transport', rule: 'HTTP exchange failed'}});
-    const refusedWorker = await post(await isolate(secure, ''), 'Query', 'ping');
-    assert.equal(refusedWorker.status, 500);
-    assert.equal(refusedWorker.type?.split(';')[0], 'text/plain');
-    assert.match(String(refusedWorker.body), /TLS handshake failed.*UnknownIssuer/i);
-    assert.equal(refusedWorker.upstream, null);
-    assert.equal(calls.length, 0);
-    console.log('Untrusted private HTTPS: Fastify returned checked JSON 502; local workerd returned plain-text 500 UnknownIssuer. Zero origin HTTP requests.');
+    for (const endpoint of [secure, clear.replace('http:', 'https:')]) {
+      const refusedNode = await post(await node(endpoint), 'Query', 'ping');
+      assert.deepEqual(refusedNode, {status: 502, type: 'application/json; charset=utf-8', upstream: null,
+        body: {kind: 'transport', rule: 'HTTP exchange failed'}});
+      const refusedWorker = await post(await isolate(endpoint, ''), 'Query', 'ping');
+      assert.deepEqual(refusedWorker, refusedNode, 'TLS failure before an HTTP response');
+      assert.equal(calls.length, 0);
+    }
+    console.log('Untrusted certificate and failed TLS handshake matched JSON 502 without an origin HTTP request.');
     const trustedNode = await node(secure, {caFile});
     const trustedWorker = await isolate(secure, cert);
     for (const [tls, hosts] of [[false, [await node(clear), await isolate(clear)]], [true, [trustedNode, trustedWorker]]] as const) {
@@ -172,18 +165,41 @@ export async function compareSoap12(trial: PackedTrial): Promise<void> {
       assert.equal(missing.status, 400);
     }
     assert.equal(calls.length, before);
+    const headerBinding = {SOAP_HEADER_VALUES: JSON.stringify(headerValues)};
+    const credentials = {SOAP_UPSTREAM: upstream, [tokenEnv]: token};
+    const secured = async (bindings: Record<string, unknown>) => {
+      const runtime = await startPackedWorker(worker, secure, {trustedCertificate: cert, bindings});
+      try {return await post(await runtime.ready, 'Secured', 'private');}
+      finally {await runtime.dispose();}
+    };
+    for (const invalid of ['invalid-test-json', {unknownHeader: 'unused'}]) {
+      const malformed = await secured({SOAP_HEADER_VALUES: invalid});
+      assert.equal(malformed.status, 500);
+      assert.deepEqual(malformed.body, {kind: 'invalid-configuration', rule: 'Invalid SOAP binding configuration'});
+    }
+    const unsupported = await secured({SOAP_UPSTREAM: {profile: 'client-ssl'}});
+    assert.equal(unsupported.status, 500);
+    assert.deepEqual(unsupported.body, {kind: 'unsupported', rule: 'Upstream profile requires a Node transport agent'});
+    const missingSecret = await secured({...headerBinding, SOAP_UPSTREAM: upstream});
+    assert.equal(missingSecret.status, 502);
+    assert.deepEqual(missingSecret.body, {kind: 'unsupported', rule: 'runtime security configuration'});
+    assert.equal(calls.length, before);
     const noCredential = await post(await node(secure, {caFile, headerValues}), 'Secured', 'private');
     assert.equal(noCredential.status, 502);
     assert.equal(noCredential.upstream, '401');
+    assert.deepEqual(await secured(headerBinding), noCredential);
     const authorized = await post(await node(secure, {caFile, upstream, headerValues}), 'Secured', 'private');
     assert.deepEqual(authorized, {status: 200, type: 'application/json', upstream: '200', body: 'authorized'});
-    const wrongCredential = await post(await isolate(secure, cert, true, 'invalid-test-bearer'), 'Secured', 'private');
-    assert.deepEqual(wrongCredential, noCredential);
-    const wired = await post(await isolate(secure, cert, true), 'Secured', 'private');
-    assert.deepEqual(wired, authorized, 'Consumer Worker with explicit security and header bindings');
-    assert.deepEqual(calls.slice(before), ['absent', 'expected', 'wrong-test-value', 'expected'].map(authorization => ({
+    process.env[tokenEnv] = 'invalid-test-bearer';
+    const wrongControl = await post(await node(secure, {caFile, upstream, headerValues}), 'Secured', 'private');
+    assert.deepEqual(wrongControl, noCredential);
+    assert.deepEqual(await secured({...headerBinding, ...credentials, [tokenEnv]: 'invalid-test-bearer'}), wrongControl);
+    const wired = await secured({...headerBinding, ...credentials});
+    assert.deepEqual(wired, authorized, 'Generated Worker with security and header bindings');
+    assert.ifError(receiveError);
+    assert.deepEqual(calls.slice(before), ['absent', 'absent', 'expected', 'wrong-test-value', 'wrong-test-value', 'expected'].map(authorization => ({
       action: 'secured', tls: true, session: sessionValue, authorization, input: 'private'})));
-    console.log('Secured operation: configured Fastify sent both values over TLS; generated Worker returned 400 before dispatch. Missing or incorrect bearer received upstream 401. Explicit Worker bindings matched Fastify.');
+    console.log('Generated hosts sent the bearer and declared header over TLS. Missing headers, missing credentials and wrong credentials were refused.');
   } finally {
     delete process.env[tokenEnv];
     const closed = await Promise.allSettled([...workers.map(runtime => runtime.dispose()), ...apps.map(app => app.close())]);

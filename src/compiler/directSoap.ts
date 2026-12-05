@@ -456,7 +456,9 @@ async function exchangeSoap<M extends DirectValueMapping | ComponentValueMapping
           request?: {res?: {rawHeaders?: readonly string[]}}} | undefined, bytes: unknown) => {
           // Never throw through HttpClient's detached then-handler.
           try {
-            if (error) hookFailure ??= error;
+            // Some transports reject without a Node error code, including workerd on TLS failure.
+            if (error) hookFailure ??= profile.component && !ntlm && error instanceof Error && !('code' in error)
+              ? new Stop('transport', 'HTTP exchange failed') : error;
             else if (!res || !Buffer.isBuffer(bytes)) stop('transport', 'raw response bytes unavailable');
             else {
               if (selection !== undefined) http = captureHttpResponseHeaders(res.status, res.headers, selection);

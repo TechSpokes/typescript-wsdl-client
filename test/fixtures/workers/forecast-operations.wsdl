@@ -4,7 +4,19 @@
     <xs:schema targetNamespace="urn:checked:forecast" elementFormDefault="qualified">
       <xs:import namespace="urn:checked:forecast:values" schemaLocation="import-forecast-types.xsd"/>
       <xs:complexType name="ForecastRequest"><xs:sequence><xs:element name="city" type="xs:string"/><xs:element name="days" type="v:Days"/></xs:sequence></xs:complexType>
-      <xs:complexType name="ForecastResponse"><xs:sequence><xs:element name="city" type="xs:string"/><xs:element name="temperature" type="xs:int" minOccurs="0" maxOccurs="unbounded"/><xs:element name="complete" type="xs:boolean"/></xs:sequence></xs:complexType>
+      <xs:complexType name="ForecastResponse">
+        <xs:sequence>
+          <xs:element name="city" type="xs:string"/>
+          <xs:element name="temperature" type="xs:int" minOccurs="0" maxOccurs="unbounded"/>
+          <xs:element name="complete" type="xs:boolean"/>
+          <xs:element name="report" minOccurs="0" maxOccurs="unbounded" nillable="true">
+            <xs:complexType>
+              <xs:sequence><xs:element name="station" type="xs:string"/></xs:sequence>
+              <xs:attribute name="id" type="xs:string" use="required"/>
+            </xs:complexType>
+          </xs:element>
+        </xs:sequence>
+      </xs:complexType>
       <xs:complexType name="ForecastFault"><xs:sequence><xs:element name="code" type="xs:string"/><xs:element name="message" type="xs:string"/></xs:sequence></xs:complexType>
       <xs:element name="GetForecast" type="t:ForecastRequest"/>
       <xs:element name="GetForecastResponse" type="t:ForecastResponse"/>
