@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
-import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {text} from 'node:stream/consumers';
@@ -100,14 +99,13 @@ function elements(xml: string): string[] {
 
 async function compareHosts() {
   const bundle = path.join(worker, 'dist');
-  const fromWorker = createRequire(path.join(worker, 'package.json'));
   const expectedFiles = ['client/source-resources.json', 'openapi.json', 'included.asset',
     ...['forecast-service.wsdl', 'forecast-operations.wsdl', 'import-forecast-types.xsd'].map(name => 'client/source/files/' + name),
     ...operations.map((_, i) => 'client/operations/' + i + '/contract.json')];
   const files = (await readdir(bundle, {recursive: true, withFileTypes: true})).filter(file => file.isFile())
     .map(file => path.relative(bundle, path.join(file.parentPath, file.name)).split(path.sep).join('/'));
   assert.deepEqual(files.filter(file => !['worker.js', 'worker.js.map', 'README.md'].includes(file)).sort(), expectedFiles.sort());
-  const version = await run([fromWorker.resolve('workerd/bin/workerd'), '--version'], worker);
+  const version = await run([npmCli!, 'exec', '--offline', '--', 'workerd', '--version'], worker);
   console.log(version.stdout.trim());
   const calls: {action: string | string[] | undefined; path: string | undefined; method: string | undefined; elements: string[]}[] = [];
   let receiveError: unknown;

@@ -64,7 +64,7 @@ async function roundTrip(): Promise<void> {
     Miniflare: new (options: unknown) => {ready: Promise<URL>; dispose(): Promise<void>};
     convertV4MiniflareOptions(options: object): unknown;
   };
-  node([requireTool.resolve('workerd/bin/workerd'), '--version']);
+  node([npmCli!, '--prefix', tooling, 'exec', '--offline', '--', 'workerd', '--version']);
   const soapRequests: Awaited<ReturnType<typeof observeSoap>>[] = [];
   let malformed = false;
   let receiveError: unknown;

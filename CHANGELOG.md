@@ -9,6 +9,8 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+- test(gateway): launch the installed workerd executable in packed gateway checks on Linux and Windows.
+
 - fix(cli): protect checked gateway artifacts and scaffold files from planning output paths.
 
 - feat(gateway): mark completed checked NDJSON responses on opt-in Fastify and Cloudflare Workers routes.
