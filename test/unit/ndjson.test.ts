@@ -1,5 +1,7 @@
 import {describe, expect, it} from "vitest";
 import {toNdjson} from "../../src/runtime/ndjson.js";
+import {checkedStream} from "../../src/client/checkedStream.js";
+import {checkedWorkerNdjsonResponse} from "../../src/client/checkedWorkerStream.js";
 
 async function drain(stream: NodeJS.ReadableStream): Promise<string> {
   const chunks: string[] = [];
@@ -82,5 +84,29 @@ describe("toNdjson", () => {
     }
     const out = await drain(toNdjson(records()));
     expect(out).toBe(`{"a":{"b":[1,2,{"c":"x"}]}}\n`);
+  });
+
+  it.each(["Node", "Worker"])("keeps a record with a completion field distinct and errors without a marker on %s", async host => {
+    const release = Promise.withResolvers<void>();
+    const stream = checkedStream(async function* () {
+      yield {complete: true};
+      await release.promise;
+      yield undefined;
+      return {kind: "complete", scope: "full-response", records: 2};
+    });
+    if (host === "Node") {
+      const reader = toNdjson(stream.records, true)[Symbol.asyncIterator]();
+      expect(await reader.next()).toEqual({done: false, value: '{"record":{"complete":true}}\n'});
+      release.resolve();
+      await expect(reader.next()).rejects.toThrow("Checked NDJSON record must be serializable");
+    } else {
+      const response = await checkedWorkerNdjsonResponse(stream, () => true, true);
+      if (!(response instanceof Response)) throw new Error("Expected a streaming response");
+      const reader = response.body!.getReader();
+      const first = await reader.read();
+      expect(new TextDecoder().decode(first.value)).toBe('{"record":{"complete":true}}\n');
+      release.resolve();
+      await expect(reader.read()).rejects.toThrow("Checked SOAP stream failed");
+    }
   });
 });

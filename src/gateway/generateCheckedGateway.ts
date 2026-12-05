@@ -94,6 +94,11 @@ async function generateGatewayFromReconstruction(expected: ReconstructedComponen
   const mediaType = stream?.spec.format === 'ndjson' ? 'application/x-ndjson' : 'application/json';
   const responseSchema = stream?.spec.format === 'ndjson' ? {type: 'string'}
     : stream ? {type: 'array', items: documentation.response} : documentation.response;
+  const completionMarker = stream?.spec.completionMarker;
+  const lineSchema = completionMarker ? {oneOf: [
+    {type: 'object', additionalProperties: false, required: ['record'], properties: {record: documentation.response}},
+    {type: 'object', additionalProperties: false, required: ['complete'], properties: {complete: {const: true}}},
+  ]} : undefined;
   const errors = expected.responseBranches ? inspectComponentResponseBranches(expected.responseBranches).errors.map((branch, index) => {
     const role = `ApplicationError_${index}`;
     const value = lowerComponentShape(branch.contract, branch.mapping, role, check).schema;
@@ -172,7 +177,8 @@ async function generateGatewayFromReconstruction(expected: ReconstructedComponen
       supplementalValidation: ['native-source-compatibility', 'native-xml-scalar-and-particle'], admitted: false,
       selection: {selector: expected.contract.selector, ...expected.selection}},
     paths: {[options.routePath]: {post: {operationId: expected.contract.selector.operation,
-      ...(stream ? {'x-wsdl-tsc-stream': {...stream.spec, mediaType, itemSchema: documentation.response}} : {}),
+      ...(stream ? {'x-wsdl-tsc-stream': {...stream.spec, mediaType, itemSchema: documentation.response,
+        ...(lineSchema ? {lineSchema} : {})}} : {}),
       ...(description ? {summary, description} : {}),
       ...(expected.responseProjection
         ? {'x-response-projection': {spec: expected.responseProjection.spec, delivery: stream ? 'streamed' : 'buffered',
@@ -242,7 +248,7 @@ export default async function handle(input: unknown, base: Options): Promise<Res
   ${selection === undefined ? '' : 'const setHeader = (name: string, value: string) => headers.set(name, value);'}
   if (!validateRequest(input)) return send(400, {kind: 'invalid-request'});
 ${stream ? `  const stream = client[${literal(expected.contract.selector.operation)}](input as SoapRequest, base);
-  const result = await checkedWorkerNdjsonResponse(stream, validateResponse);
+  const result = await checkedWorkerNdjsonResponse(stream, validateResponse${completionMarker ? ', true' : ''});
   if (result instanceof Response) return result;` : `  const result = await client[${literal(expected.contract.selector.operation)}](input as SoapRequest,
     {...base, soap: {...base.soap${selection === undefined ? '' : `, httpResponseHeaders: ${literal(selection)}`}}});
 `}
@@ -322,7 +328,7 @@ ${stream ? `      const iterator = stream.records[Symbol.asyncIterator]();
             stream.cancel();
           }
         })();
-        reply.type(${literal(mediaType)}).send(checkedStreamResponse(${literal(stream.spec.format)}, records));
+        reply.type(${literal(mediaType)}).send(checkedStreamResponse(${literal(stream.spec.format)}, records${completionMarker ? ', true' : ''}));
         try { await reply; } finally { stream.cancel(); }
         return reply;
       }

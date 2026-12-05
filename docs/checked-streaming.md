@@ -76,7 +76,20 @@ The first pull starts the exchange. Consume the iterator before awaiting `comple
 
 HTTP returns the gateway error envelope before any record bytes. A late failure aborts the response, which can expose valid prior NDJSON lines or a JSON array without its closing bracket. Successful empty output requires a grammar that permits zero records. Read requires at least one. The Fetch fixture permits zero.
 
-After a late failure on a deployed Worker, the Cloudflare edge can present the valid NDJSON prefix followed by a normal end of body. Each delivered line has been validated. NDJSON has no terminal record in this contract, so a client cannot use end of body alone to establish that the SOAP response completed.
+After a late failure on a deployed Worker, the Cloudflare edge can present the valid NDJSON prefix followed by a normal end of body. Each delivered line has been validated. For ordinary NDJSON, end of body alone cannot establish that the SOAP response completed.
+
+### Require an NDJSON completion marker
+
+Set `"completionMarker": true` on an individual `streams` entry with `"format": "ndjson"`. The generated Fastify and Workers gateways wrap each record and append one final line only after the decoder verifies XML and HTTP completion within the declared validation scope.
+
+```ndjson
+{"record":{"index":0,"data":"example"}}
+{"complete":true}
+```
+
+A completed empty stream consists of the marker alone. Accept the result only after receiving exactly one complete, newline-terminated marker as the final line and reading to the end of the body. Treat a read error or a missing marker as an incomplete result. A SOAP fault before any records still uses the ordinary JSON error response.
+
+Omitting `completionMarker` or setting it to `false` keeps the existing bare record lines. The option applies only to checked NDJSON HTTP responses. The OpenAPI `x-wsdl-tsc-stream` extension publishes `completionMarker` and `lineSchema` for marker-enabled routes. Its `itemSchema` continues to describe the inner record.
 
 ## Escapia fixture acceptance
 

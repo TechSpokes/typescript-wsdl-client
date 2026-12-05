@@ -9,6 +9,8 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+- feat(gateway): mark completed checked NDJSON responses on opt-in Fastify and Cloudflare Workers routes.
+
 - feat(gateway): stream checked SOAP 1.1 records as NDJSON from generated Cloudflare Workers.
 
 - fix(gateway): enable Node.js compatibility for Wrangler deployments of generated checked Workers.

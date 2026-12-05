@@ -215,12 +215,14 @@ function parseComponentOptions(value: unknown, resolved: boolean): Partial<Check
   const selectors = data.selectors === undefined ? undefined : array(data.selectors).map(selector);
   if (selectors && (!selectors.length || new Set(selectors.map(selector => JSON.stringify(selector))).size !== selectors.length)) throw new TypeError('Nonempty unique component selectors required');
   const streams = data.streams === undefined ? undefined : array(data.streams).map((input): CheckedStreamSelection => {
-    const entry = record(input, ['selector', 'path', 'format', 'recordType'], ['selector', 'path', 'format']);
+    const entry = record(input, ['selector', 'path', 'format', 'completionMarker', 'recordType'], ['selector', 'path', 'format']);
     if (entry.format !== 'ndjson' && entry.format !== 'json-array') throw new TypeError('Checked stream format must be ndjson or json-array');
+    if (entry.completionMarker !== undefined && typeof entry.completionMarker !== 'boolean') throw new TypeError('Checked stream completionMarker must be boolean');
     const path = array(entry.path).map(step => typeof step === 'string' ? text(step) : name(step));
     if (path.length < 2 || path.length > 32 || path.some(step => !isXmlNCName(typeof step === 'string' ? step : step.local)))
       throw new TypeError('Checked stream path requires a wrapper and record declaration');
     return {selector: selector(entry.selector), path, format: entry.format,
+      ...(entry.completionMarker === true ? {completionMarker: true} : {}),
       ...(entry.recordType === undefined ? {} : {recordType: name(entry.recordType)})};
   });
   if (streams) {

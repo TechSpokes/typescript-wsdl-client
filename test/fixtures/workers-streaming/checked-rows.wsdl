@@ -3,7 +3,7 @@
   <wsdl:types><xs:schema targetNamespace="urn:workers:rows" elementFormDefault="qualified">
     <xs:element name="Read"><xs:complexType><xs:sequence><xs:element name="limit" type="xs:int"/></xs:sequence></xs:complexType></xs:element>
     <xs:complexType name="Row"><xs:sequence><xs:element name="index" type="xs:int"/><xs:element name="data" type="xs:string"/></xs:sequence></xs:complexType>
-    <xs:element name="ReadResponse"><xs:complexType><xs:sequence><xs:element name="Row" type="tns:Row" maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element>
+    <xs:element name="ReadResponse"><xs:complexType><xs:sequence><xs:element name="Row" type="tns:Row" minOccurs="0" maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element>
     <xs:element name="Ping" type="xs:string"/>
     <xs:element name="PingResponse" type="xs:string"/>
     <xs:element name="Session" type="xs:string"/>

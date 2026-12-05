@@ -25,7 +25,7 @@ export async function generateCheckedStreamHosts(trial: PackedTrial, targets: re
   await copyFile(path.join(trial.root, 'test/fixtures/workers-streaming/checked-rows.wsdl'), wsdl);
   const config = path.join(trial.consumer, 'checked-stream.json');
   const selection = {selector: {portType: {namespace: ns, local: 'RowsPortType'}, binding: {namespace: ns, local: 'RowsBinding'}, operation: 'Read'},
-    path: ['ReadResponse', 'Row'].map(local => ({namespace: ns, local})), format: 'ndjson'};
+    path: ['ReadResponse', 'Row'].map(local => ({namespace: ns, local})), format: 'ndjson', completionMarker: true};
   await writeFile(config, JSON.stringify({streams: [selection]}));
   const projects = {fastify: path.join(trial.consumer, 'checked-stream-fastify'), worker: path.join(trial.consumer, 'checked-stream-worker')};
   for (const target of targets) {
@@ -36,7 +36,11 @@ export async function generateCheckedStreamHosts(trial: PackedTrial, targets: re
       '--gateway-service-name', 'rows', '--gateway-version-prefix', 'v1', '--init-app', '--app-dir', '.'];
     if (target === 'cloudflare-workers') {
       await writeFile(config, JSON.stringify({streams: [{...selection, format: 'json-array'}]}));
-      try {await assert.rejects(trial.run(args, project), /requires format ndjson/);}
+      try {
+        await assert.rejects(trial.run(args, project), /completionMarker requires format ndjson/);
+        await writeFile(config, JSON.stringify({streams: [{...selection, format: 'json-array', completionMarker: false}]}));
+        await assert.rejects(trial.run(args, project), /Workers streaming requires format ndjson/);
+      }
       finally {await writeFile(config, JSON.stringify({streams: [selection]}));}
     }
     await trial.run(args, project);
@@ -53,8 +57,8 @@ function gate() {
   return {promise, resolve};
 }
 
-export function checkedStreamProfile(count: number, mode: 'complete' | 'stall' | 'fault' | 'reset' | 'invalid' | 'short-http' | 'oversized' = 'complete') {
-  return {count, mode, first: gate(), gate: gate(), closed: gate(),
+export function checkedStreamProfile(count: number, mode: 'complete' | 'stall' | 'fault' | 'reset' | 'invalid' | 'invalid-tail' | 'short-http' | 'oversized' = 'complete') {
+  return {count, mode, first: gate(), gate: gate(), tailGate: gate(), closed: gate(),
     sent: 0, bytes: 0, finished: false, error: undefined as unknown};
 }
 
@@ -102,9 +106,10 @@ export async function startCheckedStreamOrigin(current: (limit: number) => Retur
             if (profile.mode === 'stall') return;
           }
         }
+        if (profile.mode === 'invalid-tail') await Promise.race([profile.tailGate.promise, profile.closed.promise]);
         if (!res.destroyed) {
           profile.finished = true;
-          res.end('</ReadResponse></s:Body></s:Envelope>');
+          res.end(profile.mode === 'invalid-tail' ? '</WrongResponse></s:Body></s:Envelope>' : '</ReadResponse></s:Body></s:Envelope>');
         }
       } catch (error) {
         if (!connection.signal.aborted) profile.error = error;
@@ -131,19 +136,26 @@ export function checkedNdjsonReader(response: Response) {
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('content-type')?.split(';')[0], 'application/x-ndjson');
   const reader = response.body!.getReader(), decode = new TextDecoder('utf-8', {fatal: true});
-  let pending = '', index = 0;
-  return {async next() {
+  let pending = '', index = 0, sawMarker = false, completed = false;
+  return {get sawCompletionMarker() {return sawMarker;}, get completed() {return completed;}, async next() {
     for (;;) {
       const end = pending.indexOf('\n');
       if (end !== -1) {
-        const value = JSON.parse(pending.slice(0, end)) as {index: number; data: string};
-        assert.deepEqual(value, {index: index++, data: payload});
+        assert.equal(sawMarker, false, 'The completion marker must be the final line');
+        const value = JSON.parse(pending.slice(0, end)) as {record?: {index: number; data: string}; complete?: true};
         pending = pending.slice(end + 1);
-        return value;
+        if (value.complete === true) {
+          assert.deepEqual(value, {complete: true});
+          sawMarker = true;
+          continue;
+        }
+        assert.deepEqual(value, {record: {index: index++, data: payload}});
+        return value.record;
       }
       const next = await reader.read();
       if (next.done) {
         assert.equal(pending + decode.decode(), '', 'Expected complete NDJSON lines');
+        completed = sawMarker;
         return undefined;
       }
       pending += decode.decode(next.value, {stream: true});
@@ -185,6 +197,7 @@ export async function compareCheckedWorkerStream(trial: PackedTrial) {
     return current;
   });
   const resources: (() => void | Promise<void>)[] = [origin.close];
+  let host = 'setup';
   try {
     const fastify = await fastifyChild(projects.fastify, origin.endpoint);
     resources.push(fastify.close);
@@ -196,6 +209,7 @@ export async function compareCheckedWorkerStream(trial: PackedTrial) {
     const peers: StreamPeer[] = [{label: 'Fastify', host: fastify.host, sample: fastify.sample},
       {label: 'workerd', host: await worker.ready, sample: heap.sample}];
     for (const peer of peers) {
+      host = peer.label;
       const sibling = await fetch(new URL('/v1/rows/Ping', peer.host), {method: 'POST', headers: {'content-type': 'application/json'},
         body: JSON.stringify('ping'), signal: AbortSignal.timeout(6000)});
       origin.checkWire();
@@ -214,13 +228,19 @@ export async function compareCheckedWorkerStream(trial: PackedTrial) {
         current.gate.resolve();
         await current.closed.promise;
       }
-      for (const mode of ['reset', 'invalid', 'short-http'] as const) {
+      current = checkedStreamProfile(0);
+      const empty = checkedNdjsonReader(await openCheckedNdjson(peer.host, current.count, AbortSignal.timeout(6000)));
+      assert.equal(await empty.next(), undefined);
+      assert.equal(empty.completed, true, 'An empty successful stream must emit the completion marker');
+      for (const mode of ['reset', 'invalid', 'invalid-tail', 'short-http'] as const) {
         current = checkedStreamProfile(2, mode);
         const reader = checkedNdjsonReader(await openCheckedNdjson(peer.host, current.count, AbortSignal.timeout(6000)));
         assert.equal((await reader.next())?.index, 0);
         current.gate.resolve();
-        if (mode === 'short-http') assert.equal((await reader.next())?.index, 1);
+        if (mode === 'short-http' || mode === 'invalid-tail') assert.equal((await reader.next())?.index, 1);
+        current.tailGate.resolve();
         await assert.rejects(() => reader.next(), /terminated|stream|other side|socket/i);
+        assert.equal(reader.sawCompletionMarker, false);
         assert.ifError(current.error);
       }
       current = checkedStreamProfile(2, 'stall');
@@ -249,6 +269,7 @@ export async function compareCheckedWorkerStream(trial: PackedTrial) {
         if (count % 32 === 0) {samples.push(await peer.sample()); await delay(20);}
       }
       assert.equal(await reader.next(), undefined);
+      assert.equal(reader.completed, true);
       assert.equal(current.finished, true);
       assert.ifError(current.error);
       const mib = (bytes: number) => (bytes / (1024 * 1024)).toFixed(2);
@@ -258,8 +279,11 @@ export async function compareCheckedWorkerStream(trial: PackedTrial) {
         'Sampled JS heap baseline/peak ' + mib(samples[0]!.usedSize) + '/' + peak('usedSize') + ' MiB, ' +
         'backing storage baseline/peak ' + mib(samples[0]!.backingStorageSize) + '/' + peak('backingStorageSize') + ' MiB.');
     }
+  } catch (cause) {
+    throw new Error(host + ' checked NDJSON fixture failed in ' + current.mode + ' with ' + current.count + ' expected records', {cause});
   } finally {
     current.gate.resolve();
+    current.tailGate.resolve();
     const cleanup = await Promise.allSettled(resources.reverse().map(async close => close()));
     const failures = cleanup.filter(result => result.status === 'rejected');
     if (failures.length) throw new AggregateError(failures.map(failure => failure.reason), 'Local stream comparison cleanup failed');

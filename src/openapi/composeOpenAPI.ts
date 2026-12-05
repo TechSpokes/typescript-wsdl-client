@@ -154,7 +154,8 @@ export function composeOpenApiDocuments(entries: readonly OpenApiCompositionEntr
         // @why Stream item schemas participate in composition at both generated extension locations.
         const stream = record(node["x-wsdl-tsc-stream"], "stream metadata");
         out["x-wsdl-tsc-stream"] = {...stream,
-          ...(stream.itemSchema === undefined ? {} : {itemSchema: walk(stream.itemSchema, "schema", scan)})};
+          ...(stream.itemSchema === undefined ? {} : {itemSchema: walk(stream.itemSchema, "schema", scan)}),
+          ...(stream.lineSchema === undefined ? {} : {lineSchema: walk(stream.lineSchema, "schema", scan)})};
       }
       if (kind === "operation" && scan) {
         operationNodes.add(node);
