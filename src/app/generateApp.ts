@@ -622,7 +622,7 @@ function generatePackageJson(appDir: string, force: boolean): void {
       soap: "^1.14.2",
     },
     devDependencies: {
-      "@types/node": "^26.6.6",
+      "@types/node": "^26.6.11",
       tsx: "^4.23.15",
       typescript: "^6.0.3",
     },
