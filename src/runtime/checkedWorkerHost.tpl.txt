@@ -1,0 +1,72 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {pathToFileURL} from 'node:url';
+import {createRoutes, expectedOpenApiJson} from __GATEWAY_IMPORT__;
+import {selection, type Options} from __CLIENT_IMPORT__;
+import {workerClientCertificate} from '@techspokes/typescript-wsdl-client/runtime/worker-mtls';
+
+declare const WSDL_CHECKED_SOAP_MTLS: boolean;
+
+type SourceConfig = Omit<Options, 'soap'> & {capsuleFiles?: Readonly<Record<string, string>>};
+const projectRoot = '/bundle';
+__GENERATED_SOURCES__
+
+const {capsuleFiles, ...sources} = generatedSources();
+const routes = createRoutes(Object.fromEntries(Object.entries(capsuleFiles ?? {}).map(([name, file]) => [name, fs.readFileSync(file)])));
+const selected = JSON.parse(selection) as Pick<Options['soap'], 'service' | 'port'>;
+const spec: unknown = JSON.parse(fs.readFileSync(path.resolve(projectRoot, __OPENAPI_FILE__), 'utf8'));
+if (JSON.stringify(spec) !== expectedOpenApiJson) throw new Error('incompatible-artifact: mixed checked OpenAPI and gateway');
+
+async function readJson(request: Request): Promise<unknown> {
+  const decoder = new TextDecoder('utf-8', {fatal: true, ignoreBOM: false});
+  let json = '';
+  if (!request.body) throw new SyntaxError('Missing JSON body');
+  for await (const chunk of request.body) {
+    json += decoder.decode(chunk, {stream: true});
+  }
+  return JSON.parse(json + decoder.decode()) as unknown;
+}
+
+// Wrangler JSON vars arrive as objects. Secret bindings carry the same JSON as text.
+function bindingRecord(binding: unknown): Record<string, unknown> | undefined {
+  if (binding === undefined) return undefined;
+  const value: unknown = typeof binding === 'string' ? JSON.parse(binding) : binding;
+  if (!value || typeof value !== 'object' || ![null, Object.prototype].includes(Object.getPrototypeOf(value)))
+    throw new TypeError('Expected a JSON object binding');
+  return value as Record<string, unknown>;
+}
+
+export default {
+  async fetch(request: Request, env: {SOAP_ENDPOINT?: string; SOAP_UPSTREAM?: unknown; SOAP_HEADER_VALUES?: unknown;
+    SOAP_STREAM_OPTIONS?: unknown}): Promise<Response> {
+    const route = new URL(request.url).pathname;
+    if (request.method === 'GET' && route === '/health') return Response.json({status: 'ok'});
+    if (request.method === 'GET' && route === '/openapi.json') return Response.json(spec);
+    const handle = routes.get(route);
+    if (!handle) return new Response(null, {status: 404});
+    if (request.method !== 'POST') return new Response(null, {status: 405, headers: {Allow: 'POST'}});
+    if (request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json')
+      return Response.json({kind: 'unsupported-media-type'}, {status: 415});
+    let body: unknown;
+    try {body = await readJson(request);} catch {
+      return Response.json({kind: 'invalid-request'}, {status: 400});
+    }
+    const endpoint = env.SOAP_ENDPOINT;
+    try {
+      const upstream = bindingRecord(env.SOAP_UPSTREAM);
+      // The service router checks declaration IDs and the selected XML encoder checks each value.
+      const headerValues = bindingRecord(env.SOAP_HEADER_VALUES) as Options['soap']['headerValues'];
+      if (upstream && ['client-ssl', 'client-ssl-pfx', 'ntlm'].some(profile => profile === upstream.profile))
+        return Response.json({kind: 'unsupported', rule: 'Upstream profile requires a Node transport agent'}, {status: 500});
+      // Route selection validates configured header IDs synchronously before invoking the checked client.
+      return handle(body, {...sources, soap: {service: selected.service, port: selected.port, signal: request.signal,
+        ...(WSDL_CHECKED_SOAP_MTLS && {workerClientCertificate: workerClientCertificate()}),
+        ...(upstream && {upstream}), ...(headerValues && {headerValues}),
+        ...(endpoint === undefined ? {} : {endpoint, allowEndpoint: (url: URL) => url.href === new URL(endpoint).href})}},
+        env.SOAP_STREAM_OPTIONS);
+    } catch {
+      return Response.json({kind: 'invalid-configuration', rule: 'Invalid SOAP binding configuration'}, {status: 500});
+    }
+  },
+};

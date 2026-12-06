@@ -1,0 +1,46 @@
+import {readFileSync} from 'node:fs';
+import {createClient, type Operation_0} from './client/client.js';
+import {checkedComponentRuntimeV3} from '__CHECKED_RUNTIME__';
+import {validateRequest, validateResponse} from './validators.mjs';
+
+const client = createClient(checkedComponentRuntimeV3);
+const capsule = readFileSync('/bundle/client/operations/0/contract.json');
+const maxJsonBytes = 4096;
+
+async function readJson(request: Request): Promise<unknown> {
+  const decoder = new TextDecoder('utf-8', {fatal: true});
+  let byteLength = 0;
+  let input = '';
+  if (!request.body) throw new Error('Missing request body');
+  for await (const chunk of request.body) {
+    byteLength += chunk.byteLength;
+    if (byteLength > maxJsonBytes) throw new Error('Request body exceeds limit');
+    input += decoder.decode(chunk, {stream: true});
+  }
+  return JSON.parse(input + decoder.decode()) as unknown;
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    if (new URL(request.url).pathname !== '/v1/forecast/GetForecast') return new Response(null, {status: 404});
+    if (request.method !== 'POST') return new Response(null, {status: 405, headers: {Allow: 'POST'}});
+    let input: unknown;
+    try {input = await readJson(request);} catch {return Response.json({kind: 'invalid-request'}, {status: 400});}
+    if (!validateRequest(input)) return Response.json({kind: 'invalid-request'}, {status: 400});
+
+    const result = await client.GetForecast(input as Operation_0.Request, {
+      localSource: '/bundle/client/source/files/checked-forecast.wsdl',
+      fileRoots: ['/bundle/client'],
+      sourceResources: [],
+      sourceOrigins: [],
+      capsule,
+      soap: {
+        service: {namespace: 'urn:checked:forecast', local: 'ForecastService'},
+        port: 'ForecastPort', endpoint: env.SOAP_ENDPOINT, allowEndpoint: url => url.href === env.SOAP_ENDPOINT,
+        timeoutMs: 2000, signal: request.signal,
+      },
+    });
+    if (result.kind === 'soap-response' && validateResponse(result.value)) return Response.json(result.value);
+    return Response.json({kind: result.kind === 'soap-response' ? 'value-invalid' : result.kind}, {status: 502});
+  },
+};

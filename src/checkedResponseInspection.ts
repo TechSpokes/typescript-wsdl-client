@@ -18,6 +18,7 @@ import {decodeBufferedHttpEntity, BufferedHttpEntityError} from './compiler/buff
 import type {ObservedSoapResponseMetadata} from './compiler/directSoap.js';
 import {createComponentValueMapping} from './compiler/directValues.js';
 import {observeComponentXml, assessObservedComponentPayload, DIRECT_XML_LIMITS} from './compiler/directCodec.js';
+import {DIRECT_REPRESENTATION_MAX} from './compiler/directExecutionPolicy.js';
 import type {DirectXmlLimits, DirectCodecFailure} from './compiler/directCodec.js';
 import {inspectComponentRecordProjection} from './compiler/componentRecordProjection.js';
 import type {ComponentRecordProjection} from './compiler/componentRecordProjection.js';
@@ -136,7 +137,8 @@ export async function inspectCheckedResponse(source: string, options: CheckedRes
   if (supplied.signal !== undefined && (types.isProxy(supplied.signal) || !(supplied.signal instanceof AbortSignal))) throw new TypeError('Native AbortSignal required');
   const signals = [supplied.signal, choices.signal].filter((value): value is AbortSignal => value instanceof AbortSignal);
   const signal = signals.length ? AbortSignal.any(signals) : undefined;
-  const limits = {...DIRECT_XML_LIMITS, ...(supplied.limits === undefined ? {} : record(supplied.limits, ['maxBytes', 'maxDepth', 'maxNodes', 'maxText']))};
+  const limits = {...DIRECT_XML_LIMITS, maxBytes: DIRECT_REPRESENTATION_MAX, maxText: DIRECT_REPRESENTATION_MAX,
+    ...(supplied.limits === undefined ? {} : record(supplied.limits, ['maxBytes', 'maxDepth', 'maxNodes', 'maxText']))};
   for (const value of Object.values(limits)) if (!Number.isSafeInteger(value) || (value as number) < 1) throw new RangeError('Positive safe XML capacities required');
   let metadata: ObservedSoapResponseMetadata | undefined;
   let metadataOverLimit = false;

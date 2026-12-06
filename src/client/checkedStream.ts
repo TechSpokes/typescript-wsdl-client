@@ -28,10 +28,13 @@ export class CheckedStreamError extends Error {
 const cancelled = (): DirectClientFailure => ({kind: 'cancelled', rule: 'cooperative-cancellation', usage: {nodes: 0, work: 0}});
 
 /** Serialize validated items as UTF-8 text chunks after the first item has passed validation.
+ * @param format Checked HTTP delivery format.
+ * @param records Validated records that throw on failed completion.
+ * @param completionMarker Enable record envelopes and a terminal line for NDJSON.
  * @constraints The Node stream is a runtime implementation detail of the gateway adapter.
  */
-export function checkedStreamResponse<T>(format: CheckedStreamSpec['format'], records: AsyncIterable<T>): AsyncIterable<string> {
-  return format === 'ndjson' ? toNdjson(records) : toJsonArray(records);
+export function checkedStreamResponse<T>(format: CheckedStreamSpec['format'], records: AsyncIterable<T>, completionMarker = false): AsyncIterable<string> {
+  return format === 'ndjson' ? toNdjson(records, completionMarker) : toJsonArray(records);
 }
 
 /** Own one pull cursor and one terminal observation.

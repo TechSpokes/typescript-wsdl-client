@@ -1,0 +1,44 @@
+function generatedSources(): SourceConfig {
+  const recordFile = path.resolve(projectRoot, __SOURCE_RECORD__);
+  const owner = fs.realpathSync(path.dirname(recordFile));
+  const record = JSON.parse(fs.readFileSync(recordFile, 'utf8')) as {
+    version?: unknown; resources?: readonly {file: string; digest: string}[]; runtime?: SourceConfig;
+  };
+  if (record.version !== 'checked-source-resources-v2' || !Array.isArray(record.resources) || !record.runtime)
+    throw new Error('incompatible-artifact: regenerate the host and source records together, or supply complete explicit source configuration');
+  const ownedFile = (value: string): string => {
+    if (typeof value !== 'string' || !value || path.isAbsolute(value)) throw new Error('Generated source path must be relative to its owner');
+    const file = fs.realpathSync(path.resolve(owner, value));
+    const relative = path.relative(owner, file);
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
+      throw new Error('Generated source path escapes its owner');
+    return file;
+  };
+  const resources = new Set<string>();
+  for (const resource of record.resources) {
+    const file = ownedFile(resource.file);
+    if (resources.has(file) || createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== resource.digest)
+      throw new Error('incompatible-artifact: stale or mixed generated source records');
+    resources.add(file);
+  }
+  const sourceFile = (value: string): string => {
+    const file = ownedFile(value);
+    if (!resources.has(file)) throw new Error('Generated source is absent from its owned snapshot inventory');
+    return file;
+  };
+  const logical = (value: string): string => /^[A-Za-z][A-Za-z0-9+.-]*:/.test(value)
+    ? value : pathToFileURL(sourceFile(value)).href;
+  const supplied = record.runtime;
+  const sourceKeys = ['localSource', 'fileRoots', 'capsuleFiles', 'sourceResources', 'sourceOrigins', 'sourceUri', 'namespaceLocations', 'recordSources', __BRANCH_KEY__'standardLibraries'];
+  if (Object.keys(supplied).some(key => !sourceKeys.includes(key))) throw new Error('Generated bookkeeping may contain only source and artifact records');
+  if (JSON.stringify(supplied.fileRoots) !== '["."]' || !Array.isArray(supplied.sourceResources) || !Array.isArray(supplied.sourceOrigins))
+    throw new Error('Generated source permissions require the owned closed snapshots');
+  return {...supplied, localSource: sourceFile(supplied.localSource), fileRoots: [owner],
+    capsuleFiles: Object.fromEntries(Object.entries(supplied.capsuleFiles ?? {}).map(([name, file]) => [name, ownedFile(file)])),
+    sourceResources: supplied.sourceResources.map(resource => ({uri: logical(resource.uri), file: sourceFile(resource.file),
+      ...(resource.canonicalUri === undefined ? {} : {canonicalUri: logical(resource.canonicalUri)}),
+      ...(resource.contentType === undefined ? {} : {contentType: resource.contentType})})),
+    ...(supplied.namespaceLocations ? {namespaceLocations: supplied.namespaceLocations.map(location => ({...location, location: logical(location.location)}))} : {}),
+    ...(supplied.recordSources ? {recordSources: supplied.recordSources.map(record => ({...record, source: sourceFile(record.source)}))} : {}),__BRANCH_GENERATED__
+  };
+}

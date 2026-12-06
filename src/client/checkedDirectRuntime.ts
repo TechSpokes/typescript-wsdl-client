@@ -1,4 +1,6 @@
 import {types} from 'node:util';
+export {checkedWorkerStreamRuntimeV1} from './directClientRuntime.js';
+export {checkedWorkerNdjsonResponse, checkedWorkerStreamOptions} from './checkedWorkerStream.js';
 import {componentSoap11OneWayClientRuntime, componentSoap12OneWayClientRuntime} from './directClientRuntime.js';
 import {COMPONENT_SOAP11_ONE_WAY_CLIENT_RUNTIME_VERSION, COMPONENT_SOAP12_ONE_WAY_CLIENT_RUNTIME_VERSION} from './directClientVersion.js';
 import type {HttpResponseObservation} from '../compiler/httpResponseHeaders.js';
@@ -46,7 +48,7 @@ type ComponentOptions = Omit<Options, 'soap'> & {
   readonly namespaceLocations?: readonly {readonly namespace: string; readonly location: string}[];
   readonly standardLibraries?: readonly string[];
   readonly recordSources?: readonly {readonly selector: {readonly portType: Name; readonly binding: Name; readonly operation: string}; readonly source: string}[];
-  readonly soap: Omit<Options['soap'], 'endpoint' | 'allowEndpoint'> & Pick<ComponentSoapOptions, 'upstream' | 'headerValues' | 'headerProcessors'>
+  readonly soap: Omit<Options['soap'], 'endpoint' | 'allowEndpoint'> & Pick<ComponentSoapOptions, 'upstream' | 'headerValues' | 'headerProcessors' | 'workerClientCertificate'>
     & {readonly httpResponseHeaders?: readonly string[]; readonly ca?: string; readonly endpoint?: string; readonly allowEndpoint?: (endpoint: URL) => boolean};
 };
 type ComponentBranchOptions = ComponentOptions & {

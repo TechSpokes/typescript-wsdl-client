@@ -45,6 +45,41 @@ async function setup() {
 }
 
 describe('public component service pipeline', () => {
+  it('derives stable Worker names from the WSDL service and route identity', async () => {
+    async function generateName(service: string, versionSlug: string) {
+      const {options, project} = await setup();
+      await writeFile(options.wsdl, (await readFile(options.wsdl, 'utf8')).replaceAll('ImportService', service));
+      await runGenerationPipeline({...options, checkedComponents: undefined, test: undefined,
+        gateway: {...options.gateway!, versionSlug, target: 'cloudflare-workers'}});
+      return (JSON.parse(await readFile(path.join(project, 'worker-settings.json'), 'utf8')) as {name: string}).name;
+    }
+    const name = await generateName('Orders', 'v1');
+    expect(name).toMatch(/^gateway-orders-[0-9a-f]{16}$/);
+    expect(await generateName('Orders', 'v1')).toBe(name);
+    expect(await generateName('ORDERS', 'v1')).not.toBe(name);
+    expect(await generateName('Orders', 'v2')).not.toBe(name);
+  });
+  it('rebuilds the Worker module list from the current source inventory after selecting fewer operations', async () => {
+    const {project, options} = await setup();
+    const settings: PipelineOptions = {...options, wsdl: path.resolve('test/fixtures/workers/forecast-service.wsdl'),
+      gateway: {...options.gateway!, target: 'cloudflare-workers'}, checkedComponents: undefined, test: undefined};
+    await runGenerationPipeline(settings);
+    const entry = path.join(project, 'worker.ts');
+    const custom = (await readFile(entry, 'utf8')) + '\n// Consumer-owned customization\n';
+    await writeFile(entry, custom);
+    const namespace = 'urn:checked:forecast';
+    await runGenerationPipeline({...settings, checkedComponents: {selectors: [{binding: {namespace, local: 'ForecastBinding'},
+      portType: {namespace, local: 'ForecastPortType'}, operation: 'GetHistory'}]}});
+    await runOwnedNode(['build-worker-config.ts'], {cwd: project, timeoutMs: 30_000});
+    const config = JSON.parse(await readFile(path.join(project, '.checked-wrangler.json'), 'utf8')) as {
+      rules: {type: string; globs: string[]}[];
+    };
+    expect(config.rules.find(rule => rule.type === 'Data')?.globs).toEqual(['client/operations/0/contract.json',
+      'client/source-resources.json', 'client/source/files/forecast-operations.wsdl', 'client/source/files/forecast-service.wsdl',
+      'client/source/files/import-forecast-types.xsd', 'openapi.json']);
+    expect(await readFile(entry, 'utf8')).toBe(custom);
+  });
+
   it('generates the source-selected mixed and open HTTP contract without stripping metadata', async () => {
     const {project, options} = await setup();
     await runGenerationPipeline({...options, checkedComponents: undefined, wsdl: path.resolve('test/conformance/fixtures/assessment/keyed.wsdl'),

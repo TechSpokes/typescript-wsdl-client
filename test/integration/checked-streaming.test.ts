@@ -28,7 +28,11 @@ const expected = {Enabled: true, Rank: 7, Count: 42, Total: '12.5', Large: '9007
   BareLabel: {$value: '4.5'}, Tag: ['été'], Nil: {$nil: true}, Children: {Child: [{Active: true}]}, RepeatedList: [], RepeatedInlineList: []};
 const input = {Enabled: true, Options: {Active: false}, RequestLabel: {Active: true, $value: '5.25'}};
 
-it.each(['ndjson', 'json-array'] as const)('yields a checked %s item before the owned SOAP server releases the suffix', async format => {
+it.each([
+  {format: 'ndjson', completionMarker: false},
+  {format: 'json-array', completionMarker: false},
+  {format: 'ndjson', completionMarker: true},
+] as const)('yields a checked $format item before the SOAP suffix with completionMarker=$completionMarker', async ({format, completionMarker}) => {
   const directory = await mkdtemp(verificationPath('tmp/checked-streaming-'));
   const soap = createServer();
   const app = Fastify();
@@ -61,7 +65,7 @@ it.each(['ndjson', 'json-array'] as const)('yields a checked %s item before the 
     const clientOutDir = join(directory, 'client');
     const gatewayDir = join(directory, 'gateway');
     const {openapiDoc} = await runGenerationPipeline({model: 'checked-components-v1', wsdl: fixture, clientOutDir,
-      checkedComponents: {streams: [{selector, path: [qualified('ReadResponse'), qualified('Record')], format}]},
+      checkedComponents: {streams: [{selector, path: [qualified('ReadResponse'), qualified('Record')], format, completionMarker}]},
       openapi: {outFile: join(directory, 'openapi.json')}, gateway: {outDir: gatewayDir, serviceSlug: 'mapping', versionSlug: 'v1'}});
     const composed = composeOpenApiDocuments([{key: 'checked', document: openapiDoc}]);
     const composedRead = composed.paths['/v1/mapping/Read']!.post as JsonObject;
@@ -70,6 +74,15 @@ it.each(['ndjson', 'json-array'] as const)('yields a checked %s item before the 
     const itemRef = allOf[0]!.$ref;
     expect(streamMetadata).toMatchObject({format, scope: 'full-response'});
     expect(composed.components.schemas![itemRef.split('/').at(-1)!]).toMatchObject({type: 'object', properties: {Count: {type: 'integer'}}});
+    if (completionMarker) {
+      expect(streamMetadata).toMatchObject({completionMarker: true, lineSchema: {oneOf: [
+        {required: ['record'], properties: {record: streamMetadata.itemSchema}},
+        {required: ['complete'], properties: {complete: {const: true}}},
+      ]}});
+    } else {
+      expect(streamMetadata).not.toHaveProperty('completionMarker');
+      expect(streamMetadata).not.toHaveProperty('lineSchema');
+    }
     const capsule = await readFile(join(clientOutDir, 'operations/0/contract.json'));
     const options = {localSource: fixture, fileRoots: [resolve('test/fixtures/wsdl')], sourceResources: [], sourceOrigins: [],
       soap: {service: qualified('StreamMapping'), port: 'MappingPort', endpoint, allowEndpoint: (value: URL) => value.href === endpoint}};
@@ -106,7 +119,7 @@ it.each(['ndjson', 'json-array'] as const)('yields a checked %s item before the 
           ? wire.includes('\n') ? JSON.parse(wire.split('\n')[0]!) : undefined
           : (JSON.parse(wire + ']') as unknown[])[0];
         if (first !== undefined) {
-          expect(first).toEqual(expected);
+          expect(first).toEqual(completionMarker ? {record: expected} : expected);
           break;
         }
       } catch (error) {
@@ -120,7 +133,10 @@ it.each(['ndjson', 'json-array'] as const)('yields a checked %s item before the 
       if (next.done) break;
       wire += decoder.decode(next.value, {stream: true});
     }
-    expect(format === 'ndjson' ? [JSON.parse(wire)] : JSON.parse(wire)).toEqual([expected]);
+    if (completionMarker) {
+      expect(wire.endsWith('\n')).toBe(true);
+      expect(wire.trimEnd().split('\n').map(line => JSON.parse(line))).toEqual([{record: expected}, {complete: true}]);
+    } else expect(format === 'ndjson' ? [JSON.parse(wire)] : JSON.parse(wire)).toEqual([expected]);
     expect(requests).toHaveLength(2);
     for (const request of requests) {
       expect(request).toMatchObject({action: '"urn:stream-mapping:read"', url: '/owned?soap=1'});

@@ -38,11 +38,12 @@ export interface CheckedStreamXmlLimits extends DirectXmlLimits {
  * @param inputMapping Authenticated native mapping for the operation's request.
  * @param value Application request before native validation.
  * @param options Endpoint authority, abort signal and optional caller limits.
+ * @param useFetch Select the native Worker transport instead of Node HTTP.
  * @returns Validated items and the terminal outcome after XML and HTTP completion.
  * @throws CheckedStreamError For an explicit refusal or a failed exchange.
  */
 export async function* exchangeComponentStream(plan: ComponentStreamPlan, inputMapping: unknown, value: unknown,
-  options: ComponentSoapOptions & {limits?: CheckedStreamXmlLimits}):
+  options: ComponentSoapOptions & {limits?: CheckedStreamXmlLimits}, useFetch = false):
   AsyncGenerator<unknown, CheckedStreamCompletion> {
   const {contract} = plan;
   const {context} = inspectDirectOperation(contract);
@@ -61,6 +62,7 @@ export async function* exchangeComponentStream(plan: ComponentStreamPlan, inputM
       || [maxRecordBytes, maxRetainedBytes].some(n => n !== undefined && (!Number.isSafeInteger(n) || n < 1)))
     return stop('unsupported', 'invalid checked stream limits');
   if (options.upstream !== undefined || options.headerValues !== undefined || options.headerProcessors !== undefined ||
+      options.workerClientCertificate !== undefined ||
       options.httpResponseHeaders !== undefined || options.capabilities !== undefined && (!Array.isArray(options.capabilities) || options.capabilities.length))
     return stop('unsupported', 'checked stream request security, header or capability profile');
   let endpoint: URL;
@@ -68,7 +70,7 @@ export async function* exchangeComponentStream(plan: ComponentStreamPlan, inputM
   catch {return stop('unsupported', 'explicit HTTP(S) endpoint required');}
   if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.hash)
     return stop('unsupported', 'explicit HTTP(S) endpoint required');
-  if (options.ca !== undefined && (typeof options.ca !== 'string' || endpoint.protocol !== 'https:'))
+  if (options.ca !== undefined && (useFetch || typeof options.ca !== 'string' || endpoint.protocol !== 'https:'))
     return stop('unsupported', 'HTTPS PEM trust anchor required');
   if (contract.policy?.kind === 'https-transport' && (endpoint.protocol !== 'https:' || !['Strict', 'Lax'].includes(contract.policy.layout)))
     return stop('unsupported', 'checked stream SOAP transport policy');
@@ -97,9 +99,13 @@ export async function* exchangeComponentStream(plan: ComponentStreamPlan, inputM
     return stop('value-invalid', 'qname-namespace-scope-changed', 'input');
   check();
 
+  const controls = {signal, ...limits, maxRecordBytes, maxRetainedBytes};
+  const fields = {'content-type': 'text/xml; charset=utf-8', soapaction: `"${action}"`, 'accept-encoding': 'identity'};
+  if (useFetch) return yield* exchangeFetchStream(plan, inputMapping, endpoint, body, fields, controls, timeout, stop);
+
   const makeRequest = endpoint.protocol === 'https:' ? httpsRequest : httpRequest;
   const request = makeRequest(endpoint, {method: 'POST', agent: false, signal, rejectUnauthorized: true, ca: options.ca,
-    headers: {'content-type': 'text/xml; charset=utf-8', 'content-length': body.length, soapaction: `"${action}"`, 'accept-encoding': 'identity'}});
+    headers: {...fields, 'content-length': body.length}});
   const headers = new Promise<IncomingMessage>((resolve, reject) => {
     request.once('response', resolve);
     // Retain the error handler through destruction, including errors after the response event.
@@ -117,17 +123,12 @@ export async function* exchangeComponentStream(plan: ComponentStreamPlan, inputM
     const status = response.statusCode!;
     const contentType = response.headers['content-type'] ?? '';
     const contentEncoding = response.headers['content-encoding'];
-    if (status !== 200 && status !== 500) return stop('transport', 'SOAP HTTP status');
-    if (contentEncoding !== undefined && contentEncoding.toLowerCase() !== 'identity') return stop('unsupported', 'HTTP compression');
-    if (!/^text\/xml(?:\s*;\s*charset\s*=\s*(?:"utf-?8"|utf-?8))?\s*$/i.test(contentType) ||
-        (response.headersDistinct['content-type']?.length ?? 0) !== 1)
-      return stop('protocol', 'SOAP response Content-Type');
-    const transfer = response.headers['transfer-encoding'];
-    if (transfer !== undefined && transfer.toLowerCase() !== 'chunked') return stop('unsupported', 'HTTP transfer encoding');
+    checkStreamResponse(status, contentType, contentEncoding, response.headers['transfer-encoding'],
+      (response.headersDistinct['content-type']?.length ?? 0) === 1, stop);
     const incoming = response;
     const iterator = incoming[Symbol.asyncIterator]();
     return yield* decodeComponentStream(plan, inputMapping, {contentType, status, contentEncoding, retrievalUri: endpoint.href},
-      {signal, ...limits, maxRecordBytes, maxRetainedBytes}, () => demanded(iterator.next()), () => incoming.complete);
+      controls, () => demanded(iterator.next()), () => incoming.complete);
   } catch (error) {
     if (error instanceof CheckedStreamError) throw error;
     if (signal?.aborted) return stop('cancelled', 'cooperative-cancellation');
@@ -138,6 +139,59 @@ export async function* exchangeComponentStream(plan: ComponentStreamPlan, inputM
   } finally {
     response?.destroy();
     request.destroy();
+  }
+}
+
+type StreamStop = (kind: DirectClientFailure['kind'], rule: string, phase?: 'input' | 'response') => never;
+
+function checkStreamResponse(status: number, contentType: string, encoding: string | undefined, transfer: string | undefined,
+  singleContentType: boolean, stop: StreamStop): void {
+  if (status !== 200 && status !== 500) stop('transport', 'SOAP HTTP status');
+  if (encoding !== undefined && encoding.toLowerCase() !== 'identity') stop('unsupported', 'HTTP compression');
+  if (!singleContentType || !/^text\/xml(?:\s*;\s*charset\s*=\s*(?:"utf-?8"|utf-?8))?\s*$/i.test(contentType))
+    stop('protocol', 'SOAP response Content-Type');
+  if (transfer !== undefined && transfer.toLowerCase() !== 'chunked') stop('unsupported', 'HTTP transfer encoding');
+}
+
+async function* exchangeFetchStream(plan: ComponentStreamPlan, inputMapping: unknown, endpoint: URL, body: Buffer,
+  fields: Record<string, string>, controls: CheckedStreamXmlLimits & {signal?: AbortSignal}, timeout: number, stop: StreamStop):
+  AsyncGenerator<unknown, CheckedStreamCompletion> {
+  const controller = new AbortController();
+  const signal = controls.signal ? AbortSignal.any([controls.signal, controller.signal]) : controller.signal;
+  let timedOut = false;
+  async function demanded<T>(pending: Promise<T>): Promise<T> {
+    const timer = timeout ? setTimeout(() => {timedOut = true; controller.abort();}, timeout) : undefined;
+    try {return await pending;} finally {clearTimeout(timer);}
+  }
+  let response: Response | undefined;
+  let reader: ReadableStreamBYOBReader | undefined;
+  try {
+    response = await demanded(fetch(endpoint.href, {method: 'POST', headers: fields, body: new Uint8Array(body), redirect: 'manual', signal}));
+    const {status, headers} = response;
+    const contentType = headers.get('content-type') ?? '';
+    const contentEncoding = headers.get('content-encoding') ?? undefined;
+    // Fetch coalesces repeated Content-Type fields. The media grammar rejects the resulting comma.
+    checkStreamResponse(status, contentType, contentEncoding, headers.get('transfer-encoding') ?? undefined, true, stop);
+    if (!response.body) return stop('protocol', 'missing SOAP response body', 'response');
+    const ownedReader = reader = response.body.getReader({mode: 'byob'});
+    return yield* decodeComponentStream(plan, inputMapping, {contentType, status, contentEncoding, retrievalUri: endpoint.href}, controls,
+      async () => {
+        const next = await demanded(ownedReader.read(new Uint8Array(16_384)));
+        return next.done ? {done: true, value: undefined} : {done: false, value: next.value};
+      },
+      // Fetch rejects truncated HTTP bodies while reading. The shared decoder checks XML completion after clean EOF.
+      () => true);
+  } catch (error) {
+    if (error instanceof CheckedStreamError) throw error;
+    if (controls.signal?.aborted) return stop('cancelled', 'cooperative-cancellation');
+    if (inspectDirectOperation(plan.contract).context.budget.exhausted()) return stop('resource-limit', 'request-budget', 'response');
+    return stop('transport', timedOut ? 'SOAP upstream inactivity' : 'incomplete or failed SOAP HTTP exchange', 'response');
+  } finally {
+    controller.abort();
+    if (reader) {
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    } else await response?.body?.cancel().catch(() => undefined);
   }
 }
 

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:f="urn:checked:forecast" targetNamespace="urn:checked:weather-gateway">
+  <wsdl:import namespace="urn:checked:forecast" location="forecast-operations.wsdl"/>
+  <wsdl:service name="ForecastService">
+    <wsdl:port name="ForecastPort" binding="f:ForecastBinding">
+      <soap:address location="http://127.0.0.1:1/forecast"/>
+    </wsdl:port>
+  </wsdl:service>
+</wsdl:definitions>

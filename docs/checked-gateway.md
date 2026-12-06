@@ -2,6 +2,96 @@
 
 Generation offers legacy, the default, and opt-in checked components. Start with [Try Opt-in Checked Generation](checked-generation.md) for an installed trial and feedback instructions. This reference describes configuration, shipped direct-runtime compatibility and coverage boundaries.
 
+## Cloudflare Workers target
+
+Select `--gateway-target cloudflare-workers` on a checked `pipeline`, or on both standalone `gateway` and `app` commands. Fastify is the default. The pipeline API accepts `gateway.target` and the standalone checked gateway and app APIs accept `target`. Give each host its own output directories.
+
+```bash
+npx wsdl-tsc pipeline --model checked-components-v1 --gateway-target cloudflare-workers \
+  --wsdl-source service.wsdl --client-dir .generated/worker/client \
+  --gateway-dir .generated/worker/gateway --openapi-file .generated/worker/openapi.json \
+  --gateway-version-prefix v1 --gateway-service-name weather --init-app --app-dir .generated/worker
+cd .generated/worker
+npm install
+npm run typecheck
+npm run build
+npm run dev
+```
+
+`build` produces a local Wrangler deployment bundle. `dev` serves the Worker locally. Edit `worker-settings.json` for Wrangler configuration. To override the selected WSDL address during development, set `SOAP_ENDPOINT` in the app's `.dev.vars`. The scaffold reads that binding per request. Use `GET /openapi.json` to see the generated POST routes.
+
+Set `vars.SOAP_UPSTREAM` in `worker-settings.json` to a checked upstream configuration such as `{"profile":"bearer","tokenEnv":"EXCHANGE_TOKEN"}`. Store the bearer value in the Worker secret named `EXCHANGE_TOKEN`. Set `SOAP_HEADER_VALUES` to a JSON object keyed by the exact declaration IDs in the generated client's `RequestHeaders` type. The value for each ID uses that header's generated JSON shape.
+
+Both bindings accept a Wrangler JSON variable or a secret containing JSON text. For example, the SOAP 1.2 fixture's `SOAP_HEADER_VALUES` secret has the following shape.
+
+```json
+{"[\"input\",\"urn:workers:exchange\",\"SecuredInput\",\"session\",null]":"example-session"}
+```
+
+Use the generated app's `.dev.vars` for local secrets. After running `npm run config`, set deployed secrets with `npx wrangler secret put EXCHANGE_TOKEN --config .checked-wrangler.json` and `npx wrangler secret put SOAP_HEADER_VALUES --config .checked-wrangler.json`. Credentials apply to the selected upstream service. The gateway sends each declared SOAP header only on operations that use it.
+
+Each build reads the generated source inventory and includes its WSDL/XSD snapshots, operation capsules and OpenAPI as data modules. The Worker reads those bytes from `/bundle` and checks their ownership and digests. The Node generator compiles the JSON validators ahead of time. The scaffold pins the Wrangler compatibility date and the Axios Node adapter used by the checked SOAP transport.
+
+The Worker buffers incoming JSON under the deployment's request and memory limits. The Fastify host uses Fastify's default request size limit of 1 MiB. Set `bodyLimit` in bytes in the file selected by `CHECKED_GATEWAY_CONFIG` or pass it to `buildServer` to choose a different Fastify limit.
+
+Use `--app-host` and `--app-port` on `pipeline --init-app`, or `--host` and `--port` on `app`, to set Wrangler's local development address. Omitted values use Wrangler's defaults. Add custom module rules to `worker-settings.json` to bundle additional application files alongside the checked inventory. The optional Fastify test scaffold requires the Fastify target.
+
+New scaffolds derive the Wrangler deployment name from the selected WSDL service's namespace and local name, port, and REST base path. Gateways with the same identity get the same name across checkouts. Set `name` in `worker-settings.json` to deploy multiple instances of the same gateway or keep an existing deployment name. Ordinary regeneration preserves that file.
+
+### Outbound mutual TLS
+
+To present a client certificate to the SOAP service, upload the certificate and key to Cloudflare and add the returned certificate ID to the generated app's `worker-settings.json`. Use the binding name `SOAP_MTLS`. For a named Wrangler environment, add the same declaration under that environment with its own certificate ID. [Cloudflare mTLS binding setup](https://developers.cloudflare.com/workers/runtime-apis/bindings/mtls/)
+
+```json
+{
+  "mtls_certificates": [
+    {"binding": "SOAP_MTLS", "certificate_id": "<your-certificate-id>"}
+  ]
+}
+```
+
+Rebuild the Worker after changing the declaration. The resulting Worker uses the binding for every checked SOAP call to the selected HTTPS endpoint. Cloudflare holds the private key. A WSDL policy that requires a client certificate refuses dispatch when mTLS is disabled. A build with mTLS enabled returns a configuration error if its binding is missing. To upgrade an existing customized app, merge the newly generated `worker.ts` and `build-worker-config.ts` into the app and update the installed runtime.
+
+The certificate transport requests identity encoding so the checked decoder can inspect the original response bytes. A compressed upstream response is refused. For SOAP 1.2 it also refuses a comma in `Content-Location` because Fetch combines repeated fields and the checked decoder requires an unambiguous base URI.
+
+### Packed-package comparison with Fastify
+
+`npm run verify:workers -- --checked-only` installs the tarball outside the checkout and calls both generated hosts over loopback. A separate SOAP origin checks requests. The SOAP 1.1 fixtures exercise imports, three operations, declared faults, nested repeated records with attributes, explicit nil values and application errors inside HTTP 200 responses. The SOAP 1.2 fixture checks the envelope, action media parameter and declared header on the wire.
+
+| Scenario | Checked Fastify | Checked Worker in local workerd |
+| --- | --- | --- |
+| SOAP 1.2 success or SOAP fault over HTTP or trusted HTTPS | JSON `200` or fault `502` | Same body, status and selected upstream status |
+| One-way HTTP `202` acknowledgement | Empty body maps to empty `202`, nonempty body to protocol `502` | Same |
+| Malformed SOAP XML over upstream HTTP 200 | Checked JSON `502` | Same body, status and upstream headers |
+| Untrusted certificate or HTTPS to a plain HTTP listener | Checked JSON transport `502` | Same body and status, zero origin HTTP requests |
+| Required SOAP header and bearer credential over HTTPS | Configured host sends both and returns `200` | Generated Worker sends both from bindings and returns the same JSON |
+| WSDL requires a client certificate and the origin verifies it | PEM client profile authenticates, SOAP success maps to `200` and SOAP fault to `502` | Native certificate transport presents the expected certificate and returns matching responses |
+
+The packed test configures local workerd with a native network binding and a test TLS keypair. The origin enforces client authentication and checks the peer fingerprint on each SOAP request. Omitting server trust or the client keypair prevents an HTTP request from reaching the origin. To exercise a Cloudflare-managed certificate during Wrangler development, use a remote binding. Production private CA connectivity requires separate qualification. [Cloudflare local binding support](https://developers.cloudflare.com/workers/local-development/bindings-per-env/#local-development)
+
+The generated Worker rejects a missing required SOAP header with `400`. A bearer profile whose named secret is missing produces `502` before dispatch. When the declared header is present and the auth profile is omitted or the bearer value is wrong, the SOAP origin returns `401` and the gateway returns `502`.
+
+The Worker refuses the Node agent profiles `client-ssl`, `client-ssl-pfx` and `ntlm` before dispatch. Worker NTLM remains experimental.
+
+### Streaming and isolate memory
+
+Select operations with `streams` in the checked configuration. The Workers target supports `ndjson` for credential-free SOAP 1.1 document/literal operations over HTTP(S). Fastify also supports `json-array`. The legacy `--stream-config` applies only to legacy generation. [Configure checked streaming](checked-streaming.md)
+
+The Worker uses native Fetch and the same incremental checked decoder as Fastify. It requests identity encoding from the SOAP origin. It validates each record before emitting its NDJSON line and pulls more SOAP bytes as the caller consumes the response. A SOAP fault before the first record returns the usual JSON error. A later fault or incomplete exchange aborts the NDJSON body.
+
+Set `SOAP_ENDPOINT` to the exact SOAP URL for the Worker deployment. The optional JSON variable `SOAP_STREAM_OPTIONS` accepts `timeoutMs` and `limits` for streamed operations. Set an upstream inactivity timeout when a stalled exchange needs a bound even if the runtime delays disconnect notification.
+
+```json
+{
+  "timeoutMs": 5000,
+  "limits": {"maxRecordBytes": 262144, "maxRetainedBytes": 524288}
+}
+```
+
+The Worker holds a bounded input chunk, the XML being validated, and the record being serialized. Size limits for your largest record and incomplete XML token. Concurrent requests share the isolate's 128 MB memory. Non-streamed operations still buffer their upstream responses. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/#memory) · [Streams API](https://developers.cloudflare.com/workers/runtime-apis/streams/)
+
+The packed checked comparison pauses a reader, verifies that SOAP production slows, and samples each host's JavaScript heap and backing storage. The samples cover one stream at a time and may miss peaks or memory outside the JavaScript engine. [Verification commands](testing.md#running-tests)
+
 ## Component service generation
 
 ### Selected upstream HTTP response headers
@@ -322,7 +412,7 @@ Every use of the selected shared declaration adopts its new type in that project
 
 ### Offline response inspection
 
-Use `inspect-response` with a local WSDL, closed snapshot configuration, one configured operation and a saved SOAP response. It does not acquire missing remote metadata, dispatch SOAP, or read credentials. Create the output directory first; existing report or draft files are not overwritten.
+Use `inspect-response` with a local WSDL, closed snapshot configuration, one configured operation and a saved SOAP response. The inspector buffers the capture in memory and accepts captures and XML text values above 1 MiB. Programmatic callers can supply `limits.maxBytes` and `limits.maxText`. It does not acquire missing remote metadata, dispatch SOAP, or read credentials. Create the output directory first; existing report or draft files are not overwritten.
 
 ```bash
 npx wsdl-tsc inspect-response --wsdl-source ./sources/service.wsdl --checked-config ./checked.json --operation Fetch --response-file ./captures/fetch.xml --report .generated/inspection.json --corrections-draft .generated/corrections-draft.json

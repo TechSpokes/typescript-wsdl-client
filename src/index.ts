@@ -37,6 +37,7 @@ export {
 export {generateTests} from "./test/generateTests.js";
 export {runGenerationPipeline} from "./pipeline.js";
 export type {PipelineOptions} from './pipeline.js';
+export type {GatewayTarget} from './gateway/checkedWorker.js';
 export {runMultiServicePipeline, loadMultiServiceConfig} from './multiServicePipeline.js';
 export type {MultiServicePipelineOptions, MultiServicePipelineResult, MultiServiceEntry} from './multiServicePipeline.js';
 export {composeOpenApiDocuments} from './openapi/composeOpenAPI.js';
