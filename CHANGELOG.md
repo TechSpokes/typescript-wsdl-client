@@ -11,6 +11,27 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 - build(deps): update Node SOAP to 1.14.2 in the runtime and generated Fastify apps.
 
+- test(gateway): launch the installed workerd executable in packed gateway checks on Linux and Windows.
+
+- fix(cli): protect checked gateway artifacts and scaffold files from planning output paths.
+
+- feat(gateway): mark completed checked NDJSON responses on opt-in Fastify and Cloudflare Workers routes.
+
+- feat(gateway): stream checked SOAP 1.1 records as NDJSON from generated Cloudflare Workers.
+
+- fix(gateway): enable Node.js compatibility for Wrangler deployments of generated checked Workers.
+
+- feat(gateway): support an outbound Cloudflare mTLS certificate binding for generated checked Workers.
+
+- test(research): exercise certificate-bound SOAP requests and NTLM connection reuse in local workerd.
+
+- feat(gateway): configure checked Worker credentials and declared SOAP headers from bindings and compare packed hosts in CI.
+
+- fix(checked): inspect saved SOAP responses above 1 MiB and derive Worker deployment names from the service, port and REST base path.
+
+- feat(gateway): generate an opt-in Cloudflare Workers host for checked component gateways.
+
+- fix(gateway): remove the Worker request-size cutoff, honor Wrangler development and module settings, and expose Fastify's native `bodyLimit` on checked hosts.
 - docs(streaming): update ADR-002 and retire its checkout-only plan references.
 - docs(workflow): require cleanup at task closeout and after release draft verification.
 - docs(qualification): remove references to discarded local verification output.

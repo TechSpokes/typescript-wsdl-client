@@ -1,0 +1,36 @@
+import axios, {type AxiosAdapter} from 'axios';
+import {env} from 'cloudflare:workers';
+import {HttpClient as NodeSoapHttpClient} from 'soap/lib/http';
+
+// Bundled only in this experiment. Keep node-soap's envelope and the checked response decoder.
+const send: AxiosAdapter = async config => {
+  const {SOAP_ENDPOINT, PROBE_MTLS} = env;
+  if (!PROBE_MTLS || !config.url || config.url !== SOAP_ENDPOINT || new URL(config.url).protocol !== 'https:' ||
+      config.method !== 'post' || typeof config.data !== 'string' || config.responseType !== 'arraybuffer' || config.maxRedirects !== 0)
+    throw new Error('Expected the pinned HTTPS SOAP exchange');
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(config.headers.toJSON())) {
+    if (typeof value === 'string' && !['content-length', 'host', 'connection'].includes(key.toLowerCase())) headers.set(key, value);
+  }
+  headers.set('accept-encoding', 'identity');
+  const response = await PROBE_MTLS.fetch(config.url, {method: 'POST', headers, body: config.data, redirect: 'manual',
+    signal: config.signal as AbortSignal});
+  const encoding = response.headers.get('content-encoding');
+  if (encoding && encoding !== 'identity') {
+    await response.body?.cancel();
+    throw new Error('Experiment requires identity response bytes');
+  }
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  if (response.body) for await (const chunk of response.body) {
+    bytes += chunk.byteLength;
+    if (typeof config.maxContentLength !== 'number' || bytes > config.maxContentLength) throw new Error('SOAP response byte limit');
+    chunks.push(chunk);
+  }
+  return {config, data: Buffer.concat(chunks, bytes), headers: Object.fromEntries(response.headers),
+    status: response.status, statusText: response.statusText};
+};
+
+export class HttpClient extends NodeSoapHttpClient {
+  constructor() {super({request: axios.create({adapter: send})});}
+}

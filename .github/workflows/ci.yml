@@ -18,6 +18,19 @@ env:
   NODE_USE_SYSTEM_CA: '1'
 
 jobs:
+  workers:
+    name: Packed checked gateways (workerd and Fastify)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run verify:workers -- --checked-only
+
   delivery:
     name: Full delivery (Linux Node 24)${{ github.event_name == 'workflow_dispatch' && ' (manual dispatch)' || '' }}
     if: github.event_name != 'workflow_dispatch'

@@ -1,0 +1,65 @@
+import {connect} from 'cloudflare:sockets';
+import {readFileSync} from 'node:fs';
+import path from 'node:path';
+import {NtlmClient} from 'axios-ntlm';
+import {createType1Message, createType3Message, decodeType2Message} from 'axios-ntlm/lib/ntlm';
+import gateway from './worker';
+import {selection} from './client/client';
+import {createRoutes} from './gateway/plugin';
+
+const root = '/bundle/client';
+const {runtime} = JSON.parse(readFileSync(path.join(root, 'source-resources.json'), 'utf8')) as {
+  runtime: {localSource: string; capsuleFiles: Record<string, string>};
+};
+const routes = createRoutes(Object.fromEntries(Object.entries(runtime.capsuleFiles).map(([name, file]) => [name, readFileSync(path.join(root, file))])));
+const {service, port} = JSON.parse(selection) as {service: {namespace: string; local: string}; port: string};
+
+// All three names and the password identify the public synthetic NTLM fixture.
+const credentials = {username: 'User', password: 'Password', domain: 'Domain', workstation: 'Owned'};
+
+async function socketHandshake(url: URL): Promise<number> {
+  const socket = connect({hostname: url.hostname, port: Number(url.port)});
+  const reader = socket.readable.getReader(), writer = socket.writable.getWriter();
+  const decoder = new TextDecoder(), encoder = new TextEncoder();
+  async function exchange(authorization?: string) {
+    await writer.write(encoder.encode('GET /ntlm HTTP/1.1\r\nHost: ' + url.host + '\r\n' +
+      (authorization ? 'Authorization: ' + authorization + '\r\n' : '') + '\r\n'));
+    let response = '';
+    while (!response.includes('\r\n\r\n')) {
+      const {value, done} = await reader.read();
+      if (done) throw new Error('Origin closed during handshake');
+      response += decoder.decode(value, {stream: true});
+    }
+    // The local fixture sends only bodyless, Content-Length: 0 replies.
+    if (!/\r\ncontent-length: 0\r\n/i.test(response) || !response.endsWith('\r\n\r\n')) throw new Error('Unexpected fixture response');
+    return {status: Number(response.split(' ')[1]), challenge: /\r\nwww-authenticate: NTLM ([^\r]+)\r\n/i.exec(response)?.[1]};
+  }
+  try {
+    if ((await exchange()).status !== 401) throw new Error('Expected NTLM challenge');
+    const reply = await exchange(createType1Message(credentials.workstation, credentials.domain));
+    if (reply.status !== 401 || !reply.challenge) throw new Error('Expected NTLM type 2');
+    return (await exchange(createType3Message(decodeType2Message(reply.challenge), credentials.username, credentials.password,
+      credentials.workstation, credentials.domain))).status;
+  } finally {reader.releaseLock(); writer.releaseLock(); await socket.close();}
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const route = new URL(request.url).pathname;
+    if (!['/ntlm-soap', '/ntlm-http', '/ntlm-socket'].includes(route)) return gateway.fetch(request, env);
+    const url = new URL(env.NTLM_FIXTURE);
+    if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.pathname !== '/ntlm') throw new Error('Expected local fixture');
+    if (route === '/ntlm-soap') {
+      // Exercise the existing checked client's NTLM transport below the generated host's profile guard.
+      return routes.get('/v1/exchange/Query')!(await request.json(), {localSource: path.join(root, runtime.localSource),
+        fileRoots: [root], sourceResources: [], sourceOrigins: [], soap: {service, port, endpoint: url.href,
+          allowEndpoint: selected => selected.href === url.href, signal: request.signal, timeoutMs: 8000, upstream: {
+            profile: 'ntlm', usernameEnv: 'FIXTURE_USER', passwordEnv: 'FIXTURE_PASSWORD',
+            domainEnv: 'FIXTURE_DOMAIN', workstationEnv: 'FIXTURE_WORKSTATION'}}});
+    }
+    if (route === '/ntlm-socket') return Response.json(await socketHandshake(url));
+    const client = NtlmClient(credentials, {maxRedirects: 0, timeout: 5000});
+    try {return Response.json((await client.get(url.href)).status);}
+    catch {return Response.json('exchange failed');}
+  },
+};

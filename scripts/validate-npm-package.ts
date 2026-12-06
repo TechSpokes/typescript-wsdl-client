@@ -25,6 +25,8 @@ const requiredFiles = [
   'src/generation/preambles/direct-client/typescript.preamble',
   'src/generation/preambles/test/typescript.preamble',
   'src/runtime/appSecurity.tpl.txt', 'src/runtime/checkedGatewayHost.tpl.txt',
+  'src/runtime/checkedGatewaySources.tpl.txt', 'src/runtime/checkedWorkerHost.tpl.txt', 'src/runtime/checkedWorkerConfig.tpl.txt',
+  'dist/client/checkedDirectRuntime.js', 'dist/client/checkedDirectRuntime.d.ts', 'dist/gateway/checkedWorker.js',
   'src/runtime/clientStreamMethods.tpl.txt',
   'src/runtime/operationsStreamHelper.tpl.txt', 'src/runtime/streamXml.ts',
   'src/util/upstreamSecurity.ts',

@@ -74,6 +74,7 @@ const checkedPlanningOptions = {
   'force-checked-files': {type: 'boolean', default: false, desc: 'Replace requested checked report or draft files'},
 } as const;
 
+const gatewayTargetOption = {type: 'string', choices: ['fastify', 'cloudflare-workers'] as const, desc: 'Gateway host target (default: fastify)'} as const;
 const standaloneModelOption = {type: 'string', choices: ['legacy', 'checked-components-v1'], default: 'legacy',
   desc: 'Generation model; checked stages qualify the original WSDL'} as const;
 const checkedRouteOptions = {
@@ -121,17 +122,17 @@ async function runCheckedGenerationCommand(argv: {'wsdl-source': string; 'checke
 
 type CheckedHttpArguments = Partial<Record<'wsdl-source' | 'checked-config' | 'checked-report' | 'checked-draft'
   | 'gateway-version-prefix' | 'gateway-service-name' | 'client-dir' | 'gateway-dir' | 'app-dir' | 'test-dir', string>> & {
-  'openapi-file': string; 'force-checked-files'?: boolean;
+  'openapi-file': string; 'force-checked-files'?: boolean; 'gateway-target'?: 'fastify' | 'cloudflare-workers';
 };
 
-function assertStandaloneDiagnosticPaths(argv: CheckedHttpArguments, wsdl: string): void {
+function assertCheckedDiagnosticPaths(argv: Partial<CheckedHttpArguments>, wsdl: string): void {
   const diagnostics = [argv['checked-report'], argv['checked-draft']].filter((file): file is string => !!file);
   if (!diagnostics.length) return;
   const uri = new URL(resolveResourceUri(wsdl));
   const appDir = argv['app-dir'];
   const protectedPaths = [argv['openapi-file'], argv['client-dir'], argv['gateway-dir'], argv['test-dir'], argv['checked-config'],
     ...(uri.protocol === 'file:' ? [fileURLToPath(uri)] : []),
-    ...(appDir ? checkedAppReservedNames.map(name => path.join(appDir, name)) : [])]
+    ...(appDir ? checkedAppReservedNames(argv['gateway-target']).map(name => path.join(appDir, name)) : [])]
     .filter((file): file is string => !!file).map(checkedArtifactLocation);
   for (const file of diagnostics) {
     const location = checkedArtifactLocation(file);
@@ -156,7 +157,7 @@ async function runCheckedStandaloneHttp(argv: CheckedHttpArguments, extras: read
   const wsdl = argv['wsdl-source'], versionSlug = argv['gateway-version-prefix'], serviceSlug = argv['gateway-service-name'];
   if (!wsdl) handleCLIError('checked-components-v1 requires --wsdl-source with the original WSDL and its imports');
   if (!versionSlug || !serviceSlug) handleCLIError('Checked HTTP stages require --gateway-version-prefix and --gateway-service-name');
-  const validatePlanPaths = () => assertStandaloneDiagnosticPaths(argv, wsdl);
+  const validatePlanPaths = () => assertCheckedDiagnosticPaths(argv, wsdl);
   validatePlanPaths();
   if (argv['force-checked-files'] && argv['checked-report']) assertStandaloneReportDestination(argv['checked-report']);
   return runCheckedGenerationCommand({...argv, 'wsdl-source': wsdl}, checkedComponents =>
@@ -171,6 +172,7 @@ function rejectCheckedPlanningOptions(argv: Omit<CheckedHttpArguments, 'openapi-
 
 // Process command line arguments, removing the first two elements (node executable and script path)
 const rawArgs = hideBin(process.argv);
+const explicitOption = (name: string) => rawArgs.some(argument => argument === '--' + name || argument.startsWith('--' + name + '='));
 const hasServicesConfig = rawArgs.some(argument => argument === "--services-config" || argument.startsWith("--services-config="));
 
 // Available commands
@@ -216,21 +218,20 @@ if (rawArgs[0] === 'inspect-response') {
   const cancel = () => controller.abort();
   process.on('SIGINT', cancel);
   try {
-    const read = (file: string): Buffer => readBoundedFile(file, 1024 * 1024);
-    const choices = parseCheckedComponentChoices(JSON.parse(read(argv['checked-config']).toString('utf8')));
+    const choices = parseCheckedComponentChoices(JSON.parse(readBoundedFile(argv['checked-config']).toString('utf8')));
     const selectors = choices.selectors?.filter(selector => selector.operation === argv.operation) ?? [];
     if (selectors.length !== 1) {
       console.error('Set checked-config selectors to exactly one matching operation; narrow the binding when operation names collide');
       throw new TypeError('Ambiguous or missing inspection selector');
     }
-    const metadata: unknown = argv['response-metadata'] ? JSON.parse(read(argv['response-metadata']).toString('utf8')) : undefined;
+    const metadata: unknown = argv['response-metadata'] ? JSON.parse(readBoundedFile(argv['response-metadata']).toString('utf8')) : undefined;
     if (metadata !== undefined && (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)
       || Object.keys(metadata).some(key => !['status', 'contentType', 'contentEncoding'].includes(key))
       || !('status' in metadata) || !Number.isInteger(metadata.status) || Number(metadata.status) < 100 || Number(metadata.status) > 599
       || !('contentType' in metadata) || typeof metadata.contentType !== 'string'
       || ('contentEncoding' in metadata && typeof metadata.contentEncoding !== 'string'))) throw new TypeError('Invalid response metadata');
     const report = await inspectCheckedResponse(argv['wsdl-source'], {checkedComponents: choices, selector: selectors[0]!,
-      responseBytes: read(argv['response-file']), signal: controller.signal,
+      responseBytes: readBoundedFile(argv['response-file']), signal: controller.signal,
       includeCorrectionDraft: argv['corrections-draft'] !== undefined,
       ...(metadata === undefined ? {} : {responseMetadata: metadata as {status: number; contentType: string; contentEncoding?: string}})});
     // @why Exact local source pins belong only in the explicitly requested draft artifact.
@@ -618,6 +619,7 @@ if (rawArgs[0] === "gateway") {
   const gatewayArgv = await yargs(rawArgs.slice(1))
     .version(false)
     .scriptName("wsdl-tsc gateway")
+    .option("gateway-target", gatewayTargetOption)
     .usage("$0 --openapi-file <file> --client-dir <dir> --gateway-dir <dir> --gateway-service-name <slug> --gateway-version-prefix <slug> [options]")
     .option('model', standaloneModelOption)
     .options(checkedPlanningOptions)
@@ -694,10 +696,11 @@ if (rawArgs[0] === "gateway") {
     .parse();
 
   if (gatewayArgv.model === 'checked-components-v1') {
-    await runCheckedStandaloneHttp(gatewayArgv, ['client-dir', 'gateway-dir'], options => generateCheckedGateway({
-      ...options, clientOutDir: gatewayArgv['client-dir'], gatewayDir: gatewayArgv['gateway-dir'],
+    await runCheckedStandaloneHttp(gatewayArgv, ['client-dir', 'gateway-dir', 'gateway-target'], options => generateCheckedGateway({
+      ...options, target: gatewayArgv['gateway-target'], clientOutDir: gatewayArgv['client-dir'], gatewayDir: gatewayArgv['gateway-dir'],
     }));
   }
+  if (gatewayArgv['gateway-target'] === 'cloudflare-workers') handleCLIError('Workers gateways require --model checked-components-v1');
   rejectCheckedPlanningOptions(gatewayArgv);
   if (gatewayArgv['wsdl-source']) handleCLIError('Gateway --wsdl-source requires --model checked-components-v1');
 
@@ -751,6 +754,7 @@ if (rawArgs[0] === "app") {
   const appArgv = await yargs(rawArgs.slice(1))
     .version(false)
     .scriptName("wsdl-tsc app")
+    .option("gateway-target", gatewayTargetOption)
     .usage("$0 --client-dir <dir> --gateway-dir <dir> --openapi-file <file> [--catalog-file <file>] [--app-dir <dir>] [options]")
     .option('model', standaloneModelOption)
     .options(checkedPlanningOptions)
@@ -829,10 +833,11 @@ if (rawArgs[0] === "app") {
     const appDir = appArgv['app-dir'], testDir = appArgv['test-dir'];
     if (!appDir) handleCLIError('checked-components-v1 requires explicit --app-dir');
     if (appArgv['force-test'] && !testDir) handleCLIError('--force-test requires --test-dir');
-    await runCheckedStandaloneHttp(appArgv, ['client-dir', 'gateway-dir', 'app-dir', 'host', 'port', 'force', 'test-dir', 'force-test'],
-      options => scaffoldCheckedApp({...options, appDir, clientOutDir: appArgv['client-dir'], gatewayDir: appArgv['gateway-dir'],
-        host: appArgv.host, port: appArgv.port, force: appArgv.force, test: testDir ? {testDir, force: appArgv['force-test']} : undefined}));
+    await runCheckedStandaloneHttp(appArgv, ['client-dir', 'gateway-dir', 'gateway-target', 'app-dir', 'host', 'port', 'force', 'test-dir', 'force-test'],
+      options => scaffoldCheckedApp({...options, appDir, target: appArgv['gateway-target'], clientOutDir: appArgv['client-dir'], gatewayDir: appArgv['gateway-dir'],
+        host: explicitOption('host') ? appArgv.host : undefined, port: explicitOption('port') ? appArgv.port : undefined, force: appArgv.force, test: testDir ? {testDir, force: appArgv['force-test']} : undefined}));
   }
+  if (appArgv['gateway-target'] === 'cloudflare-workers') handleCLIError('Workers gateways require --model checked-components-v1');
   rejectCheckedPlanningOptions(appArgv);
   if (appArgv['wsdl-source'] || appArgv['test-dir'] || appArgv['force-test'] || appArgv['gateway-version-prefix'] || appArgv['gateway-service-name']) {
     handleCLIError('App source, route and test controls require --model checked-components-v1');
@@ -902,6 +907,7 @@ if (rawArgs[0] === "pipeline" && !hasServicesConfig) {
   const pipelineArgv = await yargs(rawArgs.slice(1))
     .version(false)
     .scriptName("wsdl-tsc pipeline")
+    .option("gateway-target", gatewayTargetOption)
     .option("services-config", {type: "string", desc: "Compose independent service pipelines from JSON; exclusive with single-source flags"})
     .usage("$0 --wsdl-source <file|url> [--client-dir <dir>] [--openapi-file <path>] [--gateway-dir <dir> --gateway-service-name <slug> --gateway-version-prefix <slug>] [--catalog-file <path>] [options]")
     .option("wsdl-source", {type: "string", demandOption: true, desc: "Path or URL to the WSDL"})
@@ -1066,25 +1072,31 @@ if (rawArgs[0] === "pipeline" && !hasServicesConfig) {
 
   if (pipelineArgv.model === 'checked-components-v1') {
     const allowed = new Set(['model', 'checked-config', 'checked-report', 'checked-draft', 'force-checked-files', 'wsdl-source', 'client-dir', 'gateway-dir', 'openapi-file',
-      'gateway-service-name', 'gateway-version-prefix', 'init-app', 'app-dir', 'app-host', 'app-port', 'force-init',
+      'gateway-target', 'gateway-service-name', 'gateway-version-prefix', 'init-app', 'app-dir', 'app-host', 'app-port', 'force-init',
       'test-dir', 'force-test', 'help', 'openapi-format']);
     for (const arg of rawArgs.slice(1).filter(a => a.startsWith('--'))) {
       if (!allowed.has(arg.slice(2).split('=')[0]!)) handleCLIError(`Unsupported checked model option: ${arg.split('=')[0]}`);
     }
+    if (pipelineArgv['gateway-target'] === 'cloudflare-workers' && !pipelineArgv['init-app'] && (explicitOption('app-host') || explicitOption('app-port')))
+      handleCLIError('Use --init-app to configure the Worker development address');
     if (pipelineArgv['init-app'] && !pipelineArgv['app-dir']) handleCLIError(`${pipelineArgv.model} requires explicit --app-dir with --init-app`);
     if (pipelineArgv['openapi-format'] && pipelineArgv['openapi-format'] !== 'json') handleCLIError(`${pipelineArgv.model} emits JSON OpenAPI only`);
+    const diagnosticPaths = {...pipelineArgv, 'app-dir': pipelineArgv['init-app'] ? pipelineArgv['app-dir'] : undefined};
+    const validatePlanPaths = () => assertCheckedDiagnosticPaths(diagnosticPaths, pipelineArgv['wsdl-source']);
+    validatePlanPaths();
     await runCheckedGenerationCommand(pipelineArgv, checkedComponents => runGenerationPipeline({
       model: 'checked-components-v1', checkedComponents,
       wsdl: pipelineArgv['wsdl-source'], catalogOut: '',
       clientOutDir: pipelineArgv['client-dir'],
       openapi: {outFile: pipelineArgv['openapi-file']},
-      gateway: {outDir: pipelineArgv['gateway-dir'] ?? '', serviceSlug: pipelineArgv['gateway-service-name'] ?? '',
+      gateway: {target: pipelineArgv['gateway-target'], outDir: pipelineArgv['gateway-dir'] ?? '', serviceSlug: pipelineArgv['gateway-service-name'] ?? '',
         versionSlug: pipelineArgv['gateway-version-prefix'] ?? ''},
       app: pipelineArgv['init-app'] ? {appDir: pipelineArgv['app-dir'] ?? '', force: pipelineArgv['force-init'],
-        host: pipelineArgv['app-host'], port: pipelineArgv['app-port']} : undefined,
+        host: explicitOption('app-host') ? pipelineArgv['app-host'] : undefined, port: explicitOption('app-port') ? pipelineArgv['app-port'] : undefined} : undefined,
       test: pipelineArgv['test-dir'] ? {testDir: pipelineArgv['test-dir'], force: pipelineArgv['force-test']} : undefined,
-    }));
+    }), validatePlanPaths);
   }
+  if (pipelineArgv['gateway-target'] === 'cloudflare-workers') handleCLIError('Workers gateways require --model checked-components-v1');
   if (pipelineArgv['checked-config']) handleCLIError('--checked-config requires --model checked-components-v1');
   if (pipelineArgv['checked-report'] || pipelineArgv['checked-draft'] || pipelineArgv['force-checked-files']) handleCLIError('Planning files require checked-components-v1');
 

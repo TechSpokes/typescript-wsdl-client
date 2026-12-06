@@ -36,7 +36,7 @@ The generated client, types, and operations interface are in `.generated/client/
 
 The quick start and multi-service workflow use default generation, named `legacy` in the CLI and API. Choose `--model checked-components-v1` for runtime validation of requests and responses against supported WSDL and XSD contracts. Checked generation follows declared same-origin imports and requires permission for additional origins. [Try checked generation](docs/checked-generation.md)
 
-Selected credential-free SOAP 1.1 document/literal operations can stream validated records before the upstream response ends. Checked clients report terminal completion separately, and Fastify gateways can emit NDJSON or JSON arrays. [Configure checked streaming](docs/checked-streaming.md)
+Selected credential-free SOAP 1.1 document/literal operations can stream validated records before the upstream response ends. Checked clients report terminal completion separately. Fastify gateways emit NDJSON or JSON arrays. The opt-in Cloudflare Workers gateway emits NDJSON. [Configure checked streaming](docs/checked-streaming.md)
 
 ## How it compares
 

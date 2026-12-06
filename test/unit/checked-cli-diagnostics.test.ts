@@ -6,16 +6,30 @@ import {describe, expect, it} from 'vitest';
 import {planCheckedComponents} from '../../src/checkedPlanning.js';
 import {formatCheckedCliRefusal} from '../../src/util/checkedCliDiagnostics.js';
 
-function runPipeline(source: string, directory: string, report: string, debug = '') {
+function runPipeline(source: string, directory: string, report: string, debug = '', extra: readonly string[] = []) {
   return spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'pipeline',
     '--model', 'checked-components-v1', '--wsdl-source', source,
     '--client-dir', path.join(directory, 'generated/client'), '--openapi-file', path.join(directory, 'generated/openapi.json'),
     '--gateway-dir', path.join(directory, 'generated/gateway'), '--gateway-service-name', 'test',
-    '--gateway-version-prefix', 'v1', '--checked-report', path.join(directory, report)],
+    '--gateway-version-prefix', 'v1', '--checked-report', path.join(directory, report), ...extra],
   {encoding: 'utf8', timeout: 60_000, env: {...process.env, DEBUG: debug}});
 }
 
 describe('checked CLI refusals', () => {
+  it('refuses a forced planning report that would overwrite generated Worker settings', () => {
+    mkdirSync(verificationPath('tmp/conformance/checked-cli'), {recursive: true});
+    const directory = mkdtempSync(path.resolve(verificationPath('tmp/conformance/checked-cli/worker-report-')));
+    try {
+      const app = path.join(directory, 'generated');
+      const result = runPipeline('test/fixtures/workers/forecast-service.wsdl', directory, 'generated/worker-settings.json', '',
+        ['--gateway-target', 'cloudflare-workers', '--init-app', '--app-dir', app, '--force-checked-files']);
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('Checked report and draft files must have separate paths');
+      expect(existsSync(app)).toBe(false);
+    } finally {rmSync(directory, {recursive: true, force: true});}
+  }, 80_000);
+
   it('explains the Weather ambiguity using real candidates and existing configuration keys', async () => {
     const report = await planCheckedComponents('examples/minimal/weather.wsdl');
     const text = formatCheckedCliRefusal(report);

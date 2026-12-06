@@ -26,6 +26,7 @@ import {prepareCorrectedSourceInputs, SourceCorrectionError} from './compiler/so
 import {createApplicationBudget} from './compiler/semanticBudget.js';
 import {directLoadingLimits} from './compiler/directExecutionPolicy.js';
 import {generateComponentServiceGateway} from './gateway/generateCheckedGateway.js';
+import {assertGatewayTarget, type GatewayTarget} from './gateway/checkedWorker.js';
 import {generateCheckedApp} from './app/generateCheckedApp.js';
 import {generateCheckedTests} from './test/generateCheckedTests.js';
 import {checkedArtifactLocation, checkedPathContains, verifyCheckedArtifact, writeCheckedArtifact, type CheckedArtifactWriter} from './generation/checkedArtifactFiles.js';
@@ -127,7 +128,7 @@ export interface CheckedClientResult {
 }
 
 export type CheckedComponentOutputs = {clientDir: string} | {
-  clientDir?: string; gatewayDir?: string; openapiFile: string; basePath: string;
+  clientDir?: string; gatewayDir?: string; openapiFile: string; basePath: string; target?: GatewayTarget;
 };
 
 /** Source, document path and route names for checked OpenAPI generation. */
@@ -139,6 +140,7 @@ export interface CheckedOpenAPIOptions extends Omit<CheckedClientOptions, 'clien
 
 /** Check the existing client and OpenAPI against the same source before writing the gateway. */
 export interface CheckedGatewayOptions extends CheckedOpenAPIOptions {
+  readonly target?: GatewayTarget;
   readonly clientOutDir: string;
   readonly gatewayDir: string;
 }
@@ -213,12 +215,14 @@ function parseComponentOptions(value: unknown, resolved: boolean): Partial<Check
   const selectors = data.selectors === undefined ? undefined : array(data.selectors).map(selector);
   if (selectors && (!selectors.length || new Set(selectors.map(selector => JSON.stringify(selector))).size !== selectors.length)) throw new TypeError('Nonempty unique component selectors required');
   const streams = data.streams === undefined ? undefined : array(data.streams).map((input): CheckedStreamSelection => {
-    const entry = record(input, ['selector', 'path', 'format', 'recordType'], ['selector', 'path', 'format']);
+    const entry = record(input, ['selector', 'path', 'format', 'completionMarker', 'recordType'], ['selector', 'path', 'format']);
     if (entry.format !== 'ndjson' && entry.format !== 'json-array') throw new TypeError('Checked stream format must be ndjson or json-array');
+    if (entry.completionMarker !== undefined && typeof entry.completionMarker !== 'boolean') throw new TypeError('Checked stream completionMarker must be boolean');
     const path = array(entry.path).map(step => typeof step === 'string' ? text(step) : name(step));
     if (path.length < 2 || path.length > 32 || path.some(step => !isXmlNCName(typeof step === 'string' ? step : step.local)))
       throw new TypeError('Checked stream path requires a wrapper and record declaration');
     return {selector: selector(entry.selector), path, format: entry.format,
+      ...(entry.completionMarker === true ? {completionMarker: true} : {}),
       ...(entry.recordType === undefined ? {} : {recordType: name(entry.recordType)})};
   });
   if (streams) {
@@ -452,16 +456,24 @@ function checkedBasePath(versionSlug: string, serviceSlug: string): string {
   return `/${versionSlug}/${serviceSlug}`;
 }
 
-export const checkedAppReservedNames = ['server.ts', 'package.json', 'tsconfig.json', 'README.md', '.gitignore',
-  'checked-gateway.example.json', 'checked-gateway.local.json', 'dist', 'node_modules', '.git'] as const;
+export function checkedAppReservedNames(target?: GatewayTarget): string[] {
+  return ['package.json', 'tsconfig.json', 'README.md', '.gitignore', 'dist', 'node_modules', '.git',
+    ...(target === 'cloudflare-workers'
+      ? ['worker.ts', 'worker-settings.json', 'build-worker-config.ts', '.checked-wrangler.json', 'worker-configuration.d.ts', '.wrangler']
+      : ['server.ts', 'checked-gateway.example.json', 'checked-gateway.local.json'])];
+}
 
-function assertCheckedLocations(outputs: readonly string[], appDir?: string): void {
+function assertCheckedLocations(outputs: readonly string[], appDir?: string, target?: GatewayTarget): void {
   if (appDir) {
     if (outputs.some(file => {const relative = path.relative(appDir, file); return !relative || relative === '..'
       || relative.startsWith('..' + path.sep) || path.isAbsolute(relative);})) {
       throw new Error('Checked project client, gateway, OpenAPI and tests must be within appDir');
     }
-    const reserved = new Set(checkedAppReservedNames.map(name => name.toLowerCase()));
+    const otherScaffold = target === 'cloudflare-workers' ? ['server.ts', 'checked-gateway.example.json'] : ['worker.ts', 'worker-settings.json'];
+    if (otherScaffold.every(name => fs.existsSync(path.join(appDir, name)))) {
+      throw new Error('This app directory contains the other checked gateway target. Choose separate output directories for each host');
+    }
+    const reserved = new Set(checkedAppReservedNames(target).map(name => name.toLowerCase()));
     if (outputs.some(file => reserved.has(path.relative(appDir, file).split(path.sep)[0]!.toLowerCase()))) {
       throw new Error('Checked artifact outputs must not occupy scaffold files or build/dependency directories');
     }
@@ -474,7 +486,7 @@ function assertCheckedLocations(outputs: readonly string[], appDir?: string): vo
 }
 
 async function prepareCheckedHttpStages(opts: CheckedOpenAPIOptions,
-  paths: {clientDir?: string; gatewayDir?: string; openapiFile: string}) {
+  paths: {clientDir?: string; gatewayDir?: string; openapiFile: string; target?: GatewayTarget}) {
   const prepared = await prepareCheckedGeneration(opts.wsdl, opts.checkedComponents,
     {...paths, basePath: checkedBasePath(opts.versionSlug, opts.serviceSlug)});
   if (!prepared.native.gateway) throw new TypeError('Prepared gateway required');
@@ -513,9 +525,10 @@ function checkedGatewayPaths(opts: CheckedGatewayOptions) {
  * @since 1.12.0
  */
 export async function generateCheckedGateway(opts: CheckedGatewayOptions): Promise<CheckedOpenAPIResult> {
+  assertGatewayTarget(opts.target);
   const paths = checkedGatewayPaths(opts);
   assertCheckedLocations(Object.values(paths));
-  const {config, native, report, gateway} = await prepareCheckedHttpStages(opts, paths);
+  const {config, native, report, gateway} = await prepareCheckedHttpStages(opts, {...paths, target: opts.target});
   gateway.emitOpenAPI(verifyCheckedArtifact);
   const {inventory} = await emitComponentClient(config, paths.clientDir, native, report, verifyCheckedArtifact);
   gateway.emitGateway();
@@ -529,13 +542,15 @@ export async function generateCheckedGateway(opts: CheckedGatewayOptions): Promi
  */
 export async function scaffoldCheckedApp(opts: CheckedAppOptions): Promise<CheckedOpenAPIResult> {
   if (!opts.appDir || opts.test && !opts.test.testDir) throw new Error('Checked scaffolding requires explicit app and test outputs');
+  assertGatewayTarget(opts.target, opts);
   const paths = checkedGatewayPaths(opts), appDir = path.resolve(opts.appDir);
   const testDir = opts.test && path.resolve(opts.test.testDir);
-  assertCheckedLocations([...Object.values(paths), ...(testDir ? [testDir] : [])], appDir);
-  const {config, native, report, gateway} = await prepareCheckedHttpStages(opts, paths);
+  assertCheckedLocations([...Object.values(paths), ...(testDir ? [testDir] : [])], appDir, opts.target);
+  const {config, native, report, gateway} = await prepareCheckedHttpStages(opts, {...paths, target: opts.target});
   gateway.emit(verifyCheckedArtifact);
   const {inventory, component} = await emitComponentClient(config, paths.clientDir, native, report, verifyCheckedArtifact);
-  await generateCheckedApp({...paths, appDir, component, streaming: native.streams.size > 0, force: opts.force, host: opts.host, port: opts.port});
+  await generateCheckedApp({...paths, appDir, component, target: opts.target, streaming: native.streams.size > 0,
+    force: opts.force, host: opts.host, port: opts.port});
   if (testDir) {
     const routePaths = Object.values(gateway.routes);
     await generateCheckedTests({clientDir: paths.clientDir, gatewayDir: paths.gatewayDir, appDir, testDir, force: opts.test?.force,
@@ -567,7 +582,8 @@ export async function runCheckedPipeline(opts: PipelineOptions) {
     }
   };
   rejectExtra(opts.openapi, ['outFile']);
-  rejectExtra(opts.gateway, ['outDir', 'versionSlug', 'serviceSlug']);
+  assertGatewayTarget(opts.gateway.target, {test: opts.test});
+  rejectExtra(opts.gateway, ['outDir', 'versionSlug', 'serviceSlug', 'target']);
   rejectExtra(opts.app, ['appDir', 'force', 'host', 'port']);
   rejectExtra(opts.test, ['testDir', 'force']);
   const {versionSlug, serviceSlug} = opts.gateway;
@@ -575,14 +591,15 @@ export async function runCheckedPipeline(opts: PipelineOptions) {
   const clientDir = path.resolve(opts.clientOutDir), gatewayDir = path.resolve(opts.gateway.outDir);
   const openapiFile = path.resolve(opts.openapi.outFile);
   const outputs = [clientDir, gatewayDir, openapiFile, ...(opts.test ? [path.resolve(opts.test.testDir)] : [])];
-  assertCheckedLocations(outputs, opts.app && path.resolve(opts.app.appDir));
+  assertCheckedLocations(outputs, opts.app && path.resolve(opts.app.appDir), opts.gateway.target);
   const {config, native, report} = await prepareCheckedGeneration(opts.wsdl, opts.checkedComponents,
-    {clientDir, gatewayDir, openapiFile, basePath});
+    {clientDir, gatewayDir, openapiFile, basePath, target: opts.gateway.target});
   if (!native.gateway) throw new TypeError('Prepared gateway required');
   const {inventory, component} = await emitComponentClient(config, clientDir, native, report);
   const {doc, routes} = native.gateway;
   native.gateway.emit();
-  if (opts.app) await generateCheckedApp({clientDir, gatewayDir, openapiFile, ...opts.app, component, streaming: native.streams.size > 0});
+  if (opts.app) await generateCheckedApp({clientDir, gatewayDir, openapiFile, ...opts.app, component, target: opts.gateway.target,
+    streaming: native.streams.size > 0});
   if (opts.test && opts.app) await generateCheckedTests({clientDir, gatewayDir, appDir: opts.app.appDir, routePath: Object.values(routes)[0]!,
     ...opts.test, routePaths: Object.values(routes), sourceFile: component.source});
   return {compiled: undefined, openapiDoc: doc, checked: inventory, planning: report};
@@ -739,7 +756,9 @@ export async function prepareComponentStages(wsdl: string, config: CheckedCompon
     }
     if (!refusals.length && 'openapiFile' in outputs) {
       try {gateway = await generateComponentServiceGateway(expected, {...outputs, clientDir: outputs.clientDir ?? 'client',
-        gatewayDir: outputs.gatewayDir ?? 'gateway', basePath: config.basePath ?? outputs.basePath, httpResponseHeaders: config.httpResponseHeaders, httpResponseHeaderNames: config.httpResponseHeaderNames, httpResponseStatusHeaderName: config.httpResponseStatusHeaderName, streams, signal: config.signal, emit: false});}
+        gatewayDir: outputs.gatewayDir ?? 'gateway', basePath: config.basePath ?? outputs.basePath, target: outputs.target,
+        httpResponseHeaders: config.httpResponseHeaders, httpResponseHeaderNames: config.httpResponseHeaderNames,
+        httpResponseStatusHeaderName: config.httpResponseStatusHeaderName, streams, signal: config.signal, emit: false});}
       catch (error) {
         const exhausted = expected.some(operation => inspectDirectOperation(operation.contract).context.budget.exhausted());
         if (!config.signal?.aborted && !exhausted) throw error;

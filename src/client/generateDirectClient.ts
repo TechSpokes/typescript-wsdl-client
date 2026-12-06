@@ -215,6 +215,7 @@ export async function generateComponentClient(expected: ReconstructedComponentSo
       '    readonly allowEndpoint?: (endpoint: URL) => boolean; readonly signal?: AbortSignal; readonly timeoutMs?: number;',
       '    readonly capabilities?: readonly string[]; readonly ca?: string; readonly httpResponseHeaders?: readonly string[];',
       '    readonly upstream?: import("@techspokes/typescript-wsdl-client").UpstreamSecurityConfig;',
+      '    readonly workerClientCertificate?: {readonly kind: "cloudflare-mtls"};',
       '    readonly headerValues?: RequestHeaders;',
       '    readonly headerProcessors?: import("@techspokes/typescript-wsdl-client").ComponentHeaderProcessors;',
       '    readonly limits?: {readonly maxBytes?: number; readonly maxDepth?: number; readonly maxNodes?: number; readonly maxText?: number}};',

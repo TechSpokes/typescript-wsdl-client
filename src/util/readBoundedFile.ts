@@ -4,12 +4,12 @@ import {constants} from 'node:buffer';
 /** Acquire a regular file through one descriptor under a caller-specified byte limit.
  * @since 1.4.0
  * @param file Local input path.
- * @param maxBytes Maximum accepted file size, leaving room for a one-byte growth probe.
+ * @param maxBytes Maximum accepted file size; defaults to the Buffer capacity less the one-byte growth probe.
  * @returns The bytes read from the opened file.
  * @throws RangeError For an invalid limit or an input exceeding it.
  * @throws Error For filesystem errors, a nonregular input, or a size change observed during the read.
  */
-export function readBoundedFile(file: string, maxBytes: number): Buffer {
+export function readBoundedFile(file: string, maxBytes = constants.MAX_LENGTH - 1): Buffer {
   assertByteLimit(maxBytes);
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   try {

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:tns="urn:workers:rows" targetNamespace="urn:workers:rows">
+  <wsdl:types><xs:schema targetNamespace="urn:workers:rows" elementFormDefault="qualified">
+    <xs:element name="Read"><xs:complexType><xs:sequence><xs:element name="limit" type="xs:int"/></xs:sequence></xs:complexType></xs:element>
+    <xs:complexType name="Row"><xs:sequence><xs:element name="index" type="xs:int"/><xs:element name="data" type="xs:string"/></xs:sequence></xs:complexType>
+    <xs:element name="ReadResponse"><xs:complexType><xs:sequence><xs:element name="Row" type="tns:Row" minOccurs="0" maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element>
+    <xs:element name="Ping" type="xs:string"/>
+    <xs:element name="PingResponse" type="xs:string"/>
+    <xs:element name="Session" type="xs:string"/>
+  </xs:schema></wsdl:types>
+  <wsdl:message name="Input"><wsdl:part name="parameters" element="tns:Read"/></wsdl:message>
+  <wsdl:message name="Output"><wsdl:part name="parameters" element="tns:ReadResponse"/></wsdl:message>
+  <wsdl:message name="PingInput"><wsdl:part name="parameters" element="tns:Ping"/><wsdl:part name="session" element="tns:Session"/></wsdl:message>
+  <wsdl:message name="PingOutput"><wsdl:part name="parameters" element="tns:PingResponse"/></wsdl:message>
+  <wsdl:portType name="RowsPortType">
+    <wsdl:operation name="Read"><wsdl:input message="tns:Input"/><wsdl:output message="tns:Output"/></wsdl:operation>
+    <wsdl:operation name="Ping"><wsdl:input message="tns:PingInput"/><wsdl:output message="tns:PingOutput"/></wsdl:operation>
+  </wsdl:portType>
+  <wsdl:binding name="RowsBinding" type="tns:RowsPortType"><soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <wsdl:operation name="Read"><soap:operation soapAction="urn:rows:read"/><wsdl:input><soap:body use="literal"/></wsdl:input><wsdl:output><soap:body use="literal"/></wsdl:output></wsdl:operation>
+    <wsdl:operation name="Ping"><soap:operation soapAction="urn:rows:ping"/>
+      <wsdl:input><soap:body parts="parameters" use="literal"/><soap:header message="tns:PingInput" part="session" use="literal"/></wsdl:input>
+      <wsdl:output><soap:body use="literal"/></wsdl:output>
+    </wsdl:operation>
+  </wsdl:binding>
+  <wsdl:service name="Rows"><wsdl:port name="RowsPort" binding="tns:RowsBinding"><soap:address location="http://127.0.0.1:1/rows"/></wsdl:port></wsdl:service>
+</wsdl:definitions>
