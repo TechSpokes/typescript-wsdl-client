@@ -187,7 +187,7 @@
     "fast-xml-parser": "^5.12.1",
     "js-yaml": "^5.5.0",
     "saxes": "^6.0.0",
-    "soap": "^1.14.1",
+    "soap": "^1.14.2",
     "yargs": "^18.2.0"
   },
   "overrides": {

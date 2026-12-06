@@ -137,7 +137,7 @@ export async function generateCheckedApp(options: GenerateCheckedAppOptions): Pr
     name: 'checked-component-gateway', version: '0.0.0', private: true, type: 'module',
     engines: {node: '>=24.0.0'},
     scripts: {typecheck: 'tsc --noEmit', test: 'vitest run', build: 'tsc', start: 'node dist/server.js'},
-    dependencies: {'@techspokes/typescript-wsdl-client': `^${ownPackage.version}`, ajv: '^8.20.0', fastify: '^5.12.8', soap: '^1.14.1'},
+    dependencies: {'@techspokes/typescript-wsdl-client': `^${ownPackage.version}`, ajv: '^8.20.0', fastify: '^5.12.8', soap: '^1.14.2'},
     devDependencies: {'@types/node': '^26.6.6', typescript: '^6.0.3', vitest: '^5.1.0'},
   };
   const files: Record<string, string> = {

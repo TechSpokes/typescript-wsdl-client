@@ -9,6 +9,8 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+- build(deps): update Node SOAP to 1.14.2 in the runtime and generated Fastify apps.
+
 - test(gateway): launch the installed workerd executable in packed gateway checks on Linux and Windows.
 
 - fix(cli): protect checked gateway artifacts and scaffold files from planning output paths.
