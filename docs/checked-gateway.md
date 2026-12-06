@@ -40,7 +40,7 @@ New scaffolds derive the Wrangler deployment name from the selected WSDL service
 
 ### Buffered SOAP deadlines and byte limits
 
-Set `vars.SOAP_BUFFERED_OPTIONS` in `worker-settings.json` to apply an application deadline or byte limit to buffered SOAP operations. The binding accepts a JSON object or JSON text. For an existing scaffold, regenerate the gateway routes and update the generated `worker.ts` together.
+Set `vars.SOAP_BUFFERED_OPTIONS` in `worker-settings.json` to apply an application deadline or byte limit to buffered SOAP operations. The binding accepts a JSON object or JSON text. For an existing scaffold, update its installed `@techspokes/typescript-wsdl-client` runtime to v1.17.1 or later. Regenerate the gateway routes and update the generated `worker.ts` together before rebuilding.
 
 ```json
 {"timeoutMs": 15000, "limits": {"maxBytes": 8388608}}
