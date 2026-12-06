@@ -9,6 +9,8 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+- feat(gateway): add opt-in buffered Worker SOAP limits.
+
 ## [1.17.0] - 2026-12-06
 
 - fix(deps-dev): patch glob, minimatch, and cross-spawn in the development toolchain.

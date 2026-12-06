@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import {randomUUID, X509Certificate} from 'node:crypto';
 import {once} from 'node:events';
 import {copyFile, mkdir, readFile, rename, writeFile} from 'node:fs/promises';
-import {createServer, type RequestListener, type Server} from 'node:http';
+import {createServer, type RequestListener, type Server, type ServerResponse} from 'node:http';
 import {createServer as createTlsServer} from 'node:https';
 import path from 'node:path';
 import {text} from 'node:stream/consumers';
 import {pathToFileURL} from 'node:url';
 import type {TLSSocket} from 'node:tls';
+import {setTimeout as delay} from 'node:timers/promises';
 import {gzipSync} from 'node:zlib';
 import type {FastifyInstance} from 'fastify';
 import {SaxesParser} from 'saxes';
@@ -15,6 +16,68 @@ import {startPackedWorker, type PackedTrial} from './packed-workerd.js';
 
 const soap = 'http://www.w3.org/2003/05/soap-envelope', ns = 'urn:workers:exchange';
 const headerId = JSON.stringify(['input', ns, 'SecuredInput', 'session', null]);
+const bufferedOptions = {timeoutMs: 1000, limits: {maxBytes: 512}};
+const soapReply = (value: string) => '<s:Envelope xmlns:s="' + soap + '" xmlns:e="' + ns +
+  '"><s:Body><e:Reply>' + value + '</e:Reply></s:Body></s:Envelope>';
+const valueAtByteLimit = 'x'.repeat(bufferedOptions.limits.maxBytes - Buffer.byteLength(soapReply('')));
+
+function bufferedLimitFixture() {
+  const closedStalls: Promise<void>[] = [];
+  return {
+    closedStalls,
+    respond(input: string, response: ServerResponse): boolean {
+      const headers = {'content-type': 'application/soap+xml; charset=utf-8'};
+      if (input === 'stall-response') {
+        closedStalls.push(new Promise(resolve => response.once('close', resolve)));
+        response.writeHead(200, headers).flushHeaders();
+        return true;
+      }
+      if (input === 'at-byte-limit' || input === 'over-byte-limit' || input === 'gzip-over-byte-limit') {
+        const entity = soapReply(valueAtByteLimit + (input === 'at-byte-limit' ? '' : 'x'));
+        if (input === 'gzip-over-byte-limit') {
+          response.writeHead(200, {...headers, 'content-encoding': 'gzip'}).end(gzipSync(entity));
+        } else {
+          response.writeHead(200, headers).end(entity);
+        }
+        return true;
+      }
+      return false;
+    },
+  };
+}
+
+async function compareBufferedLimits(control: string | URL, worker: URL, fixture: ReturnType<typeof bufferedLimitFixture>,
+  callCount: () => number) {
+  const compare = async (input: string) => {
+    const [expected, actual] = await Promise.all([post(control, 'Query', input), post(worker, 'Query', input)]);
+    assert.deepEqual(actual, expected, 'Buffered SOAP outcome for ' + input);
+    return actual;
+  };
+
+  const before = callCount();
+  const within = await compare('at-byte-limit');
+  assert.equal(within.status, 200);
+  assert.equal(within.body, valueAtByteLimit);
+  const over = await compare('over-byte-limit');
+  assert.equal(over.status, 502);
+  assert.deepEqual(over.body, {kind: 'resource-limit', rule: 'HTTP response byte limit'});
+  const stalled = await compare('stall-response');
+  assert.equal(stalled.status, 502);
+  assert.deepEqual(stalled.body, {kind: 'transport', rule: 'SOAP deadline exceeded'});
+  assert.equal(fixture.closedStalls.length, 2);
+  assert(await Promise.race([Promise.all(fixture.closedStalls).then(() => true), delay(5000, false, {ref: false})]),
+    'Both deadlines must close the stalled origin responses');
+  assert.equal(callCount(), before + 6);
+
+  const refused = await compare('x'.repeat(bufferedOptions.limits.maxBytes + 1));
+  assert.equal(refused.status, 400);
+  assert.equal((refused.body as {kind: string}).kind, 'resource-limit');
+  // @constraints The input element fits this budget. The SOAP envelope pushes it past the wire limit.
+  const wrapped = await compare('x'.repeat(bufferedOptions.limits.maxBytes - 112));
+  assert.equal(wrapped.status, 502);
+  assert.deepEqual(wrapped.body, {kind: 'resource-limit', rule: 'SOAP request byte limit'});
+  assert.equal(callCount(), before + 6, 'An oversized SOAP request must not reach the origin');
+}
 
 async function generate(trial: PackedTrial, mtls = false) {
   const suffix = mtls ? '-mtls' : '';
@@ -94,6 +157,7 @@ export async function compareWorkerMtls(trial: PackedTrial): Promise<void> {
   const cert = await readFile(caFile, 'utf8'), key = await readFile(keyFile, 'utf8');
   const fingerprint = new X509Certificate(cert).fingerprint256;
   const calls: string[] = [];
+  const limits = bufferedLimitFixture();
   let wireError: unknown;
   const origin = createTlsServer({key, cert, ca: cert, requestCert: true, rejectUnauthorized: true}, (req, res) => {
     void text(req).then(xml => {
@@ -107,6 +171,7 @@ export async function compareWorkerMtls(trial: PackedTrial): Promise<void> {
       assert.deepEqual(tags.map(tag => tag.name), ['{' + soap + '}Envelope', '{' + soap + '}Body', '{' + ns + '}Request']);
       const input = tags[2]!.text;
       calls.push(input);
+      if (limits.respond(input, res)) return;
       res.setHeader('set-cookie', ['session=one', 'session=two']);
       if (input === 'redirect') {res.writeHead(307, {location: '/must-not-follow'}).end(); return;}
       const fault = input === 'fault';
@@ -171,6 +236,12 @@ export async function compareWorkerMtls(trial: PackedTrial): Promise<void> {
     }
     assert.deepEqual(calls, ['ping', 'fault', 'redirect', 'duplicate', 'compressed'].flatMap(input => [input, input]));
     console.log('Certificate-required WSDL: authenticated SOAP calls, faults, redirect refusal and missing credential controls verified against Fastify.');
+    const limited = await startPackedWorker(worker, endpoint, {certificateNetwork,
+      bindings: {SOAP_BUFFERED_OPTIONS: JSON.stringify(bufferedOptions)}});
+    workers.push(limited);
+    await compareBufferedLimits(await node({caFile, upstream, ...bufferedOptions}), await limited.ready, limits, () => calls.length);
+    assert.ifError(wireError);
+    console.log('Native mTLS buffered limits matched Fastify at the byte boundary, before oversized dispatch and on stalled responses.');
   } finally {
     delete process.env[certEnv]; delete process.env[keyEnv];
     try {await Promise.all([...workers.map(runtime => runtime.dispose()), ...apps.map(app => app.close())]);}
@@ -195,6 +266,7 @@ export async function compareSoap12(trial: PackedTrial): Promise<void> {
   const tokenEnv = 'CHECKED_TRIAL_' + randomUUID().replaceAll('-', '');
   type Authorization = 'absent' | 'expected' | 'wrong-test-value';
   const calls: {action: string; tls: boolean; authorization: Authorization; session?: string; input: string}[] = [];
+  const limits = bufferedLimitFixture();
   let receiveError: unknown;
   const handler = (tls: boolean): RequestListener => (req, res) => {
     void text(req).then(xml => {
@@ -220,6 +292,7 @@ export async function compareSoap12(trial: PackedTrial): Promise<void> {
         res.writeHead(202, {'content-type': 'application/soap+xml'}).end(input === 'bad ack' ? 'unexpected' : '');
         return;
       }
+      if (limits.respond(input, res)) return;
       const fault = input === 'fault';
       const body = fault
         ? '<s:Fault><s:Code><s:Value>s:Receiver</s:Value></s:Code><s:Reason><s:Text xml:lang="en">Offline</s:Text></s:Reason></s:Fault>'
@@ -235,8 +308,8 @@ export async function compareSoap12(trial: PackedTrial): Promise<void> {
     apps.push(app);
     return app.listen({host: '127.0.0.1', port: 0});
   };
-  const isolate = async (endpoint: string, trust?: string) => {
-    const runtime = await startPackedWorker(worker, endpoint, {trustedCertificate: trust});
+  const isolate = async (endpoint: string, trust?: string, bindings?: Record<string, unknown>) => {
+    const runtime = await startPackedWorker(worker, endpoint, {trustedCertificate: trust, bindings});
     workers.push(runtime);
     return runtime.ready;
   };
@@ -274,6 +347,22 @@ export async function compareSoap12(trial: PackedTrial): Promise<void> {
       }
       console.log('SOAP 1.2 over ' + (tls ? 'verified HTTPS' : 'HTTP') + ': success, SOAP fault, empty 202 and nonempty acknowledgement refusal matched.');
     }
+    const limitedNode = await node(secure, {caFile, ...bufferedOptions});
+    const limitedWorker = await isolate(secure, cert, {SOAP_BUFFERED_OPTIONS: bufferedOptions});
+    await compareBufferedLimits(limitedNode, limitedWorker, limits, () => calls.length);
+    const [expandedNode, expandedWorker] = await Promise.all([post(limitedNode, 'Query', 'gzip-over-byte-limit'),
+      post(limitedWorker, 'Query', 'gzip-over-byte-limit')]);
+    assert.deepEqual(expandedWorker, expandedNode);
+    assert.equal(expandedWorker.status, 502);
+    assert.deepEqual(expandedWorker.body, {kind: 'resource-limit', rule: 'HTTP expanded response byte limit'});
+    const beforeInvalid: number = calls.length;
+    const badOptions = await isolate(secure, cert, {SOAP_BUFFERED_OPTIONS: {limits: {maxBytes: 0}}});
+    const bad = await post(badOptions, 'Query', 'ping');
+    assert.equal(bad.status, 500);
+    assert.deepEqual(bad.body, {kind: 'invalid-configuration', rule: 'Invalid SOAP binding configuration'});
+    assert.equal(calls.length, beforeInvalid);
+    assert.ifError(receiveError);
+    console.log('HTTPS buffered limits matched Fastify, including the expanded byte limit. Invalid settings made no SOAP request.');
     const before: number = calls.length;
     process.env[tokenEnv] = token;
     const upstream = {profile: 'bearer', tokenEnv}, headerValues = {[headerId]: sessionValue};

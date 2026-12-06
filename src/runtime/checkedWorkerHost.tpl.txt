@@ -39,7 +39,7 @@ function bindingRecord(binding: unknown): Record<string, unknown> | undefined {
 
 export default {
   async fetch(request: Request, env: {SOAP_ENDPOINT?: string; SOAP_UPSTREAM?: unknown; SOAP_HEADER_VALUES?: unknown;
-    SOAP_STREAM_OPTIONS?: unknown}): Promise<Response> {
+    SOAP_STREAM_OPTIONS?: unknown; SOAP_BUFFERED_OPTIONS?: unknown}): Promise<Response> {
     const route = new URL(request.url).pathname;
     if (request.method === 'GET' && route === '/health') return Response.json({status: 'ok'});
     if (request.method === 'GET' && route === '/openapi.json') return Response.json(spec);
@@ -64,7 +64,7 @@ export default {
         ...(WSDL_CHECKED_SOAP_MTLS && {workerClientCertificate: workerClientCertificate()}),
         ...(upstream && {upstream}), ...(headerValues && {headerValues}),
         ...(endpoint === undefined ? {} : {endpoint, allowEndpoint: (url: URL) => url.href === new URL(endpoint).href})}},
-        env.SOAP_STREAM_OPTIONS);
+        env.SOAP_STREAM_OPTIONS, env.SOAP_BUFFERED_OPTIONS);
     } catch {
       return Response.json({kind: 'invalid-configuration', rule: 'Invalid SOAP binding configuration'}, {status: 500});
     }

@@ -1,20 +1,5 @@
 import type {CheckedStream, CheckedStreamCompletion} from './checkedStream.js';
-import type {CheckedStreamXmlLimits} from '../compiler/componentStreamSoap.js';
 import {encodeNdjsonRecord, NDJSON_COMPLETION_LINE} from '../runtime/ndjson.js';
-
-export interface CheckedWorkerStreamOptions {
-  readonly timeoutMs?: number;
-  readonly limits?: CheckedStreamXmlLimits;
-}
-
-/** Read the stream-only deployment variable for a selected NDJSON route. */
-export function checkedWorkerStreamOptions(binding: unknown): CheckedWorkerStreamOptions | undefined {
-  if (binding === undefined) return undefined;
-  const value: unknown = typeof binding === 'string' ? JSON.parse(binding) : binding;
-  if (!value || typeof value !== 'object' || ![null, Object.prototype].includes(Object.getPrototypeOf(value))
-      || Object.keys(value).some(key => key !== 'timeoutMs' && key !== 'limits')) throw new TypeError('Expected checked SOAP stream options');
-  return value as CheckedWorkerStreamOptions;
-}
 
 /** Keep the ordinary checked error response available until the first item passes validation.
  * @param stream Checked iterator that throws on failed completion.
