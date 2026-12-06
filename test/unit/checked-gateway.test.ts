@@ -9,12 +9,16 @@ import ts from 'typescript';
 import {selectComponentOperation} from '../../src/compiler/directOperation.js';
 import {createComponentSourceCapsule, reconstructComponentSourceCapsule} from '../../src/compiler/directSourceCapsule.js';
 import type {ReconstructedComponentSource} from '../../src/compiler/directSourceCapsule.js';
-import {generateComponentClient, writeDirectClient} from '../../src/client/generateDirectClient.js';
-import {generateComponentGateway} from '../../src/gateway/generateCheckedGateway.js';
+import {generateComponentClient, writeComponentServiceClient, writeDirectClient} from '../../src/client/generateDirectClient.js';
+import {generateComponentGateway, generateComponentServiceGateway} from '../../src/gateway/generateCheckedGateway.js';
 
 // @constraints Deliberately dishonest runtime checks the HTTP response defense independently of SOAP validation.
 const runtime = vi.hoisted(() => ({version: 'checked-component-soap11-runtime-v1', execute: vi.fn()}));
 vi.mock('@techspokes/typescript-wsdl-client', () => ({checkedComponentRuntimeV3: runtime}));
+vi.mock('@techspokes/typescript-wsdl-client/runtime/checked', async () => ({
+  ...await import('../../src/client/checkedWorkerOptions.js'),
+  checkedComponentRuntimeV3: runtime,
+}));
 
 const namespace = 'urn:checked:forecast';
 const selection = {service: {namespace, local: 'ForecastService'}, port: 'ForecastPort'};
@@ -59,6 +63,36 @@ async function app() {
 }
 
 describe('native checked gateway lowering', () => {
+  it('overrides only maxBytes when a buffered Worker binding is layered over caller XML limits', async () => {
+    const root = path.join(scratch, 'worker-limits');
+    const clientDir = path.join(root, 'client'), gatewayDir = path.join(root, 'gateway');
+    await writeComponentServiceClient([expected], clientDir);
+    await generateComponentServiceGateway([expected], {clientDir, gatewayDir, openapiFile: path.join(root, 'openapi.json'),
+      basePath: '/v1/forecast', target: 'cloudflare-workers'});
+    const {createRoutes} = await import(pathToFileURL(path.join(gatewayDir, 'plugin.ts')).href) as {
+      createRoutes(capsules: Readonly<Record<string, Uint8Array>>): ReadonlyMap<string,
+        (body: unknown, clientOptions: object, streamBinding?: unknown, bufferedBinding?: unknown) => Promise<Response>>;
+    };
+    const route = createRoutes({GetForecast: await readFile(path.join(clientDir, 'operations/0/contract.json'))}).get('/v1/forecast/GetForecast')!;
+    const limits = Object.freeze({maxBytes: 4096, maxDepth: 8, maxNodes: 25, maxText: 512});
+    const soap = {...selection, timeoutMs: 2000, limits};
+    runtime.execute.mockReset();
+    runtime.execute.mockResolvedValue({kind: 'soap-response', value: {city: 'A', temperature: [], complete: true},
+      admitted: false, status: 200, responseBytes: new Uint8Array(), usage: {nodes: 0, work: 0}});
+
+    const payload = {city: 'A', days: 1};
+    const result = await route(payload, {soap}, undefined, {limits: {maxBytes: 2048}});
+    expect(result.status).toBe(200);
+    expect(runtime.execute.mock.lastCall?.[2]).toMatchObject({soap: {...soap, limits: {...limits, maxBytes: 2048}}});
+    expect(limits.maxBytes).toBe(4096);
+
+    const invalid = await route({city: 'A'}, {soap: {...selection, get limits() {
+      throw new Error('SOAP settings were read before request validation');
+    }}});
+    expect(invalid.status).toBe(400);
+    expect(runtime.execute).toHaveBeenCalledTimes(1);
+  });
+
   it('typechecks selected and status-only publication with unchecked indexed access enabled', async () => {
     for (const headers of [[], ['x-ratelimit-limit', 'x-ratelimit-remaining']]) {
       const gatewayDir = path.join(scratch, `strict-headers-${headers.length}`);

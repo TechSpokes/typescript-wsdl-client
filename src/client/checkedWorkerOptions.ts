@@ -1,4 +1,6 @@
 import type {CheckedStreamXmlLimits} from '../compiler/componentStreamSoap.js';
+import {dataOwnership} from '../compiler/dataOwnership.js';
+import type {DirectXmlLimits} from '../compiler/directCodec.js';
 
 export interface CheckedWorkerStreamOptions {
   readonly timeoutMs?: number;
@@ -7,7 +9,7 @@ export interface CheckedWorkerStreamOptions {
 
 interface CheckedWorkerBufferedOptions {
   readonly timeoutMs?: number;
-  readonly limits?: {readonly maxBytes: number};
+  readonly limits?: DirectXmlLimits;
 }
 
 function isBindingObject(value: unknown): value is Record<string, unknown> {
@@ -30,11 +32,13 @@ export function checkedWorkerStreamOptions(binding: unknown): CheckedWorkerStrea
 
 /** Read deployment-selected limits for a buffered SOAP route.
  * @param binding Wrangler JSON variable or JSON text from a secret.
+ * @param caller Existing host options whose other XML limits remain in force.
  * @returns Optional controls in the checked client runtime's format.
  * @throws If the binding contains unsupported fields or invalid limits.
  * @since Unreleased
  */
-export function checkedWorkerBufferedOptions(binding: unknown): CheckedWorkerBufferedOptions | undefined {
+export function checkedWorkerBufferedOptions(binding: unknown, caller?: Pick<CheckedWorkerBufferedOptions, 'limits'>):
+  CheckedWorkerBufferedOptions | undefined {
   const options = bindingOptions(binding, 'buffered');
   if (!options) return undefined;
 
@@ -49,5 +53,9 @@ export function checkedWorkerBufferedOptions(binding: unknown): CheckedWorkerBuf
   if (maxBytes !== undefined && (typeof maxBytes !== 'number' || !Number.isSafeInteger(maxBytes) || maxBytes < 1)) {
     throw new TypeError('Expected buffered SOAP maxBytes to be a positive safe integer');
   }
-  return {...(timeoutMs === undefined ? {} : {timeoutMs}), ...(maxBytes === undefined ? {} : {limits: {maxBytes}})};
+  if (timeoutMs === undefined && maxBytes === undefined) return undefined;
+  return {
+    ...(timeoutMs === undefined ? {} : {timeoutMs}),
+    ...(maxBytes === undefined ? {} : {limits: {...dataOwnership.snapshot(caller?.limits), maxBytes}}),
+  };
 }

@@ -428,9 +428,12 @@ export async function generateComponentServiceGateway(expected: readonly Reconst
     '  return new Map<string, (body: unknown, clientOptions: Options, streamBinding?: unknown, bufferedBinding?: unknown) => Promise<Response>>([',
     ...names.map((name, index) => {
       const bindings = isStream(index) ? 'streamBinding' : '_streamBinding, bufferedBinding';
-      const deploymentOptions = isStream(index) ? 'checkedWorkerStreamOptions(streamBinding)' : 'checkedWorkerBufferedOptions(bufferedBinding)';
+      const soapOptions = isStream(index)
+        ? 'const soap = {...options.soap, ...checkedWorkerStreamOptions(streamBinding)};'
+        : 'const buffered = checkedWorkerBufferedOptions(bufferedBinding, options.soap);\n      const soap = buffered === undefined ? options.soap : {...options.soap, ...buffered};';
       return `    [${literal(routes[name])}, (body, clientOptions, ${bindings}) => {\n${mixed && !hasHeaders && !operations[index]!.responseBranches ? '      const {branchSources, ...retainedClientOptions} = clientOptions;\n' : ''}      const options = ${workerOptions(index)};
-      return operation_${index}(body, {...options, capsule: capsules[${literal(name)}]!, soap: {...options.soap, ...${deploymentOptions}}});\n    }],`;
+      ${soapOptions}
+      return operation_${index}(body, {...options, capsule: capsules[${literal(name)}]!, soap});\n    }],`;
     }),
     '  ]);', '}', '',
   ] : ["import type {FastifyPluginAsync} from 'fastify';", "import {types} from 'node:util';",
