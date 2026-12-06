@@ -38,6 +38,18 @@ Use `--app-host` and `--app-port` on `pipeline --init-app`, or `--host` and `--p
 
 New scaffolds derive the Wrangler deployment name from the selected WSDL service's namespace and local name, port, and REST base path. Gateways with the same identity get the same name across checkouts. Set `name` in `worker-settings.json` to deploy multiple instances of the same gateway or keep an existing deployment name. Ordinary regeneration preserves that file.
 
+### Buffered SOAP deadlines and byte limits
+
+Set `vars.SOAP_BUFFERED_OPTIONS` in `worker-settings.json` to apply an application deadline or byte limit to buffered SOAP operations. The binding accepts a JSON object or JSON text. For an existing scaffold, update its installed `@techspokes/typescript-wsdl-client` runtime to v1.17.1 or later. Regenerate the gateway routes and update the generated `worker.ts` together before rebuilding.
+
+```json
+{"timeoutMs": 15000, "limits": {"maxBytes": 8388608}}
+```
+
+Set either field independently. `timeoutMs` is a whole number of milliseconds from `0` to `2147483647`. A value of `0` disables the application deadline. `limits.maxBytes` is a positive safe integer. It sets an inclusive byte limit on the encoded SOAP request, the upstream response on the wire, and its body after decompression. A deployment `maxBytes` takes precedence over a custom host's byte limit and retains the host's other XML limits.
+
+These controls apply to buffered HTTP(S) calls and native mTLS. Invalid settings return a checked configuration error before dispatch. Configure streamed operations through `SOAP_STREAM_OPTIONS`.
+
 ### Outbound mutual TLS
 
 To present a client certificate to the SOAP service, upload the certificate and key to Cloudflare and add the returned certificate ID to the generated app's `worker-settings.json`. Use the binding name `SOAP_MTLS`. For a named Wrangler environment, add the same declaration under that environment with its own certificate ID. [Cloudflare mTLS binding setup](https://developers.cloudflare.com/workers/runtime-apis/bindings/mtls/)

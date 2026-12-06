@@ -120,6 +120,7 @@ export async function generateCheckedApp(options: GenerateCheckedAppOptions): Pr
       'README.md': '# Checked Workers gateway\n\nRun `npm install`, `npm run typecheck`, then `npm run dev`. Use `npm run build` for a local dry run.\n\n'
         + 'Edit worker-settings.json for Wrangler settings. The optional SOAP_ENDPOINT binding overrides the selected WSDL address. '
         + 'SOAP_UPSTREAM accepts the checked upstream profile with credential binding names. SOAP_HEADER_VALUES accepts a JSON object keyed by declared header ID. Store credentials and sensitive header values as Worker secrets. '
+        + 'Set SOAP_BUFFERED_OPTIONS with timeoutMs or limits.maxBytes to bound buffered SOAP calls. '
         + 'To present a managed client certificate, declare SOAP_MTLS in mtls_certificates with its certificate_id. The selected SOAP endpoint must use HTTPS. '
         + (options.streaming ? 'For checked NDJSON streaming, set SOAP_ENDPOINT to the exact SOAP URL and optionally set SOAP_STREAM_OPTIONS with timeoutMs and limits. Stream operations require credential-free SOAP 1.1. '
           + 'When OpenAPI advertises `completionMarker`, require the final `{"complete":true}` line and a clean end of body. ' : '')

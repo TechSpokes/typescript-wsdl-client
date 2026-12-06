@@ -414,16 +414,27 @@ export async function generateComponentServiceGateway(expected: readonly Reconst
   const workerOptions = (index: number) => hasHeaders
     ? `serviceOperationOptions(clientOptions, ${index}, ${mixed && !operations[index]!.responseBranches}${isStream(index) ? ', true' : ''})`
     : mixed && !operations[index]!.responseBranches ? 'retainedClientOptions' : 'clientOptions';
+  const workerOptionParsers = [
+    ...(operations.some((_, index) => !isStream(index)) ? ['checkedWorkerBufferedOptions'] : []),
+    ...(options.streams?.size ? ['checkedWorkerStreamOptions'] : []),
+  ];
   const lines = options.target === 'cloudflare-workers' ? [
     `import {${hasHeaders ? 'serviceOperationOptions, ' : ''}type Options} from ${literal(clientImport)};`,
-    ...(options.streams?.size ? ["import {checkedWorkerStreamOptions} from '@techspokes/typescript-wsdl-client/runtime/checked';"] : []),
+    `import {${workerOptionParsers.join(', ')}} from '@techspokes/typescript-wsdl-client/runtime/checked';`,
     ...operations.map((_, index) => `import operation_${index} from './routes/${index}/plugin.js';`),
     `export const expectedOpenApiJson = ${literal(JSON.stringify(doc))};`,
     'export function createRoutes(capsules: Readonly<Record<string, Uint8Array>>) {',
     ...names.map(name => `  if (!Object.hasOwn(capsules, ${literal(name)})) throw new Error('Missing operation capsule');`),
-    '  return new Map<string, (body: unknown, clientOptions: Options, streamBinding?: unknown) => Promise<Response>>([',
-    ...names.map((name, index) => `    [${literal(routes[name])}, (body, clientOptions${isStream(index) ? ', streamBinding' : ''}) => {\n${mixed && !hasHeaders && !operations[index]!.responseBranches ? '      const {branchSources, ...retainedClientOptions} = clientOptions;\n' : ''}      const options = ${workerOptions(index)};
-      return operation_${index}(body, {...options, capsule: capsules[${literal(name)}]!${isStream(index) ? ', soap: {...options.soap, ...checkedWorkerStreamOptions(streamBinding)}' : ''}});\n    }],`),
+    '  return new Map<string, (body: unknown, clientOptions: Options, streamBinding?: unknown, bufferedBinding?: unknown) => Promise<Response>>([',
+    ...names.map((name, index) => {
+      const bindings = isStream(index) ? 'streamBinding' : '_streamBinding, bufferedBinding';
+      const soapOptions = isStream(index)
+        ? 'const soap = {...options.soap, ...checkedWorkerStreamOptions(streamBinding)};'
+        : 'const buffered = checkedWorkerBufferedOptions(bufferedBinding, options.soap);\n      const soap = buffered === undefined ? options.soap : {...options.soap, ...buffered};';
+      return `    [${literal(routes[name])}, (body, clientOptions, ${bindings}) => {\n${mixed && !hasHeaders && !operations[index]!.responseBranches ? '      const {branchSources, ...retainedClientOptions} = clientOptions;\n' : ''}      const options = ${workerOptions(index)};
+      ${soapOptions}
+      return operation_${index}(body, {...options, capsule: capsules[${literal(name)}]!, soap});\n    }],`;
+    }),
     '  ]);', '}', '',
   ] : ["import type {FastifyPluginAsync} from 'fastify';", "import {types} from 'node:util';",
     hasHeaders && !dynamicClient ? `import {serviceOperationOptions, type Options} from ${literal(clientImport)};` : `import type {Options} from ${literal(clientImport)};`,

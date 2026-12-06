@@ -208,6 +208,18 @@ export async function compareCheckedWorkerStream(trial: PackedTrial) {
     resources.push(heap.close);
     const peers: StreamPeer[] = [{label: 'Fastify', host: fastify.host, sample: fastify.sample},
       {label: 'workerd', host: await worker.ready, sample: heap.sample}];
+    const invalidBuffered = await startPackedWorker(projects.worker, origin.endpoint,
+      {bindings: {SOAP_BUFFERED_OPTIONS: {timeoutMs: -1}, SOAP_HEADER_VALUES: checkedStreamSiblingHeaders}});
+    resources.push(() => invalidBuffered.dispose());
+    const isolatedHost = await invalidBuffered.ready;
+    const refusedSibling = await fetch(new URL('/v1/rows/Ping', isolatedHost), {method: 'POST',
+      headers: {'content-type': 'application/json'}, body: JSON.stringify('ping'), signal: AbortSignal.timeout(6000)});
+    assert.equal(refusedSibling.status, 500);
+    assert.deepEqual(await refusedSibling.json(), {kind: 'invalid-configuration', rule: 'Invalid SOAP binding configuration'});
+    const isolatedStream = checkedNdjsonReader(await openCheckedNdjson(isolatedHost, current.count, AbortSignal.timeout(6000)));
+    assert.equal(await isolatedStream.next(), undefined);
+    assert.equal(isolatedStream.completed, true, 'Buffered configuration must not affect streamed routes');
+    origin.checkWire();
     for (const peer of peers) {
       host = peer.label;
       const sibling = await fetch(new URL('/v1/rows/Ping', peer.host), {method: 'POST', headers: {'content-type': 'application/json'},

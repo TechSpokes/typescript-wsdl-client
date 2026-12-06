@@ -9,6 +9,12 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+## [1.17.1] - 2026-12-06
+
+- feat(gateway): add opt-in buffered Worker SOAP limits.
+
+- build(deps): update js-yaml to 5.5.1.
+
 ## [1.17.0] - 2026-12-06
 
 - fix(deps-dev): patch glob, minimatch, and cross-spawn in the development toolchain.
