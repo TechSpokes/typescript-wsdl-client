@@ -9,6 +9,12 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 
 ## [Unreleased]
 
+## [1.17.0] - 2026-12-06
+
+- fix(deps-dev): patch glob, minimatch, and cross-spawn in the development toolchain.
+
+- build(deps-dev): refresh ESLint, TypeScript ESLint, Node.js types, and Vitest.
+
 - build(deps): update Node SOAP to 1.14.2 in the runtime and generated Fastify apps.
 
 - test(gateway): launch the installed workerd executable in packed gateway checks on Linux and Windows.
